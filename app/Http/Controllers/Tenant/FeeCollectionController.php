@@ -1,0 +1,360 @@
+<?php
+
+namespace App\Http\Controllers\Tenant;
+
+use App\Http\Controllers\Controller;
+use App\Models\DiscountPolicy;
+use App\Models\FeeAdjustment;
+use App\Models\FeeStructure;
+use App\Models\Payment;
+use App\Models\Student;
+use App\Models\StudentFeeLedger;
+use App\Services\UniversalFeeService;
+use App\Support\MoneyFormatter;
+use Barryvdh\DomPDF\Facade\Pdf;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Illuminate\View\View;
+
+class FeeCollectionController extends Controller
+{
+    public function index(Student $student): View|RedirectResponse
+    {
+        $tenant = app('currentTenant');
+        if (!$tenant || $student->tenant_id !== $tenant->id) {
+            abort(404);
+        }
+
+        if (auth()->user()?->isParent()) {
+            return redirect()->route('tenant.dashboard', ['child_id' => $student->id]);
+        }
+
+        $student->load([
+            'currentEnrollment.schoolClass',
+            'currentEnrollment.section',
+            'guardians',
+            'advanceWallet',
+        ]);
+
+        $ledgers = StudentFeeLedger::with(['feeHead', 'feeStructure', 'adjustments.creator', 'allocations.payment'])
+            ->where('tenant_id', $tenant->id)
+            ->where('student_id', $student->id)
+            ->latest('due_date')
+            ->get();
+
+        $payments = Payment::with(['collector', 'allocations.ledger.feeHead'])
+            ->where('tenant_id', $tenant->id)
+            ->where('student_id', $student->id)
+            ->latest('paid_at')
+            ->get();
+
+        $adjustments = FeeAdjustment::with(['ledger.feeHead', 'creator', 'approver'])
+            ->where('tenant_id', $tenant->id)
+            ->whereHas('ledger', fn ($q) => $q->where('student_id', $student->id))
+            ->latest()
+            ->get();
+
+        // Calculate Totals in Minor Units
+        $totalBilled = $ledgers->sum('base_amount');
+        $totalDiscounts = $ledgers->sum('discount_amount');
+        $totalTaxes = $ledgers->sum('tax_amount');
+        $totalFines = $ledgers->sum('fine_amount');
+        $totalNetAdjustments = $ledgers->sum('adjustment_net_amount');
+        $totalNetPayable = $ledgers->sum('net_payable_amount');
+        $totalPaid = $ledgers->sum('paid_amount');
+        $advanceBalance = $student->advanceBalance();
+        $totalNetDue = max(0, $totalNetPayable - $totalPaid);
+
+        $feeStructures = FeeStructure::where('tenant_id', $tenant->id)->orderBy('name')->get();
+        $discountPolicies = DiscountPolicy::where('tenant_id', $tenant->id)->where('is_active', true)->get();
+
+        return view('tenant.finance.student_fees', compact(
+            'tenant',
+            'student',
+            'ledgers',
+            'payments',
+            'adjustments',
+            'feeStructures',
+            'discountPolicies',
+            'totalBilled',
+            'totalDiscounts',
+            'totalTaxes',
+            'totalFines',
+            'totalNetAdjustments',
+            'totalNetPayable',
+            'totalPaid',
+            'advanceBalance',
+            'totalNetDue'
+        ));
+    }
+
+    public function collect(Request $request, Student $student, UniversalFeeService $feeService): RedirectResponse
+    {
+        $tenant = app('currentTenant');
+        if (!$tenant || $student->tenant_id !== $tenant->id) {
+            abort(404);
+        }
+
+        if (auth()->user()?->isParent()) {
+            abort(403, 'Parent accounts are not authorized to collect fees.');
+        }
+
+        $validated = $request->validate([
+            'amount_decimal' => ['required', 'numeric', 'min:0.01'],
+            'payment_mode' => ['required', 'in:cash,card,bank_transfer,upi,cheque,online_gateway,advance_wallet'],
+            'guardian_id' => ['nullable', 'exists:guardians,id'],
+            'cheque_number' => ['nullable', 'string', 'max:50'],
+            'gateway_transaction_id' => ['nullable', 'string', 'max:100'],
+            'notes' => ['nullable', 'string', 'max:500'],
+            'allocations' => ['nullable', 'array'],
+        ]);
+
+        $minorUnits = $tenant->currencyMinorUnits();
+        $totalAmountMinor = MoneyFormatter::toMinor($validated['amount_decimal'], $minorUnits);
+
+        // Convert allocations from decimal to minor if passed
+        $ledgerAllocationsMinor = [];
+        if (!empty($validated['allocations'])) {
+            foreach ($validated['allocations'] as $ledgerId => $allocDec) {
+                if ((float) $allocDec > 0) {
+                    $ledgerAllocationsMinor[$ledgerId] = MoneyFormatter::toMinor($allocDec, $minorUnits);
+                }
+            }
+        }
+
+        $payment = $feeService->recordPayment(
+            student: $student,
+            totalAmount: $totalAmountMinor,
+            paymentMode: $validated['payment_mode'],
+            ledgerAllocations: $ledgerAllocationsMinor,
+            options: [
+                'guardian_id' => $validated['guardian_id'] ?? null,
+                'cheque_number' => $validated['cheque_number'] ?? null,
+                'gateway_transaction_id' => $validated['gateway_transaction_id'] ?? null,
+                'notes' => $validated['notes'] ?? null,
+            ],
+            collector: auth()->user()
+        );
+
+        $formattedAmount = MoneyFormatter::format($payment->total_amount, $tenant);
+        return back()
+            ->with('status', "Payment of {$formattedAmount} recorded successfully (Receipt: {$payment->receipt_number}).")
+            ->with('receipt_id', $payment->id)
+            ->with('receipt_number', $payment->receipt_number);
+    }
+
+    public function assignStructure(Request $request, Student $student, UniversalFeeService $feeService): RedirectResponse
+    {
+        $tenant = app('currentTenant');
+        if (!$tenant || $student->tenant_id !== $tenant->id) {
+            abort(404);
+        }
+
+        if (auth()->user()?->isParent()) {
+            abort(403, 'Parent accounts are not authorized to assign fees.');
+        }
+
+        $validated = $request->validate([
+            'fee_structure_id' => ['required', 'exists:fee_structures,id'],
+            'discount_policy_id' => ['nullable', 'exists:discount_policies,id'],
+            'due_date' => ['nullable', 'date'],
+        ]);
+
+        $structure = FeeStructure::where('tenant_id', $tenant->id)->findOrFail($validated['fee_structure_id']);
+        $discountPolicy = !empty($validated['discount_policy_id'])
+            ? DiscountPolicy::where('tenant_id', $tenant->id)->find($validated['discount_policy_id'])
+            : null;
+
+        $existing = StudentFeeLedger::where('student_id', $student->id)
+            ->where('fee_structure_id', $structure->id)
+            ->where('status', '!=', 'cancelled')
+            ->first();
+
+        if ($existing && !$request->boolean('allow_duplicate')) {
+            return back()->with('status', "Fee '{$structure->name}' already exists for this student (Invoice: {$existing->invoice_number}).");
+        }
+
+        $ledgers = $feeService->generateStudentFeeLedger(
+            student: $student,
+            structure: $structure,
+            discountPolicy: $discountPolicy,
+            createdBy: auth()->user()
+        );
+
+        if (!empty($validated['due_date'])) {
+            foreach ($ledgers as $ledger) {
+                $ledger->update(['due_date' => $validated['due_date']]);
+            }
+        }
+
+        return back()->with('status', "Fee schedule '{$structure->name}' assigned to {$student->full_name} successfully.");
+    }
+
+    public function assignStudentFee(Request $request, UniversalFeeService $feeService): RedirectResponse
+    {
+        $tenant = app('currentTenant');
+
+        if (auth()->user()?->isParent()) {
+            abort(403, 'Parent accounts are not authorized to assign fees.');
+        }
+
+        $validated = $request->validate([
+            'student_id' => ['required', 'exists:students,id'],
+            'fee_structure_id' => ['required', 'exists:fee_structures,id'],
+            'discount_policy_id' => ['nullable', 'exists:discount_policies,id'],
+            'due_date' => ['nullable', 'date'],
+        ]);
+
+        $student = Student::where('tenant_id', $tenant->id)->findOrFail($validated['student_id']);
+        $structure = FeeStructure::where('tenant_id', $tenant->id)->findOrFail($validated['fee_structure_id']);
+        $discountPolicy = !empty($validated['discount_policy_id'])
+            ? DiscountPolicy::where('tenant_id', $tenant->id)->find($validated['discount_policy_id'])
+            : null;
+
+        $existing = StudentFeeLedger::where('student_id', $student->id)
+            ->where('fee_structure_id', $structure->id)
+            ->where('status', '!=', 'cancelled')
+            ->first();
+
+        if ($existing && !$request->boolean('allow_duplicate')) {
+            return back()->with('status', "Student {$student->full_name} already has '{$structure->name}' (Invoice: {$existing->invoice_number}).");
+        }
+
+        $ledgers = $feeService->generateStudentFeeLedger(
+            student: $student,
+            structure: $structure,
+            discountPolicy: $discountPolicy,
+            createdBy: auth()->user()
+        );
+
+        if (!empty($validated['due_date'])) {
+            foreach ($ledgers as $ledger) {
+                $ledger->update(['due_date' => $validated['due_date']]);
+            }
+        }
+
+        return back()->with('status', "Fee '{$structure->name}' assigned to {$student->full_name} successfully.");
+    }
+
+    public function adjust(
+        Request $request,
+        Student $student,
+        StudentFeeLedger $ledger,
+        UniversalFeeService $feeService
+    ): RedirectResponse {
+        $tenant = app('currentTenant');
+
+        if (auth()->user()?->isParent()) {
+            abort(403, 'Parent accounts are not authorized to adjust fees.');
+        }
+
+        // Security check
+        if (!$tenant || $student->tenant_id !== $tenant->id || $ledger->tenant_id !== $tenant->id || $ledger->student_id !== $student->id) {
+            abort(404, 'Unauthorized ledger access.');
+        }
+
+        $validated = $request->validate([
+            'adjustment_type' => ['required', 'in:discount,credit_note,debit_note,fine_added,fine_waived,proration_refund'],
+            'amount_decimal' => ['required', 'numeric', 'min:0.01'],
+            'reason' => ['required', 'string', 'min:3', 'max:500'],
+        ]);
+
+        $minorUnits = $tenant->currencyMinorUnits();
+        $amountMinor = MoneyFormatter::toMinor($validated['amount_decimal'], $minorUnits);
+
+        $adjustment = $feeService->applyAdjustment(
+            ledger: $ledger,
+            adjustmentType: $validated['adjustment_type'],
+            amount: $amountMinor,
+            reason: $validated['reason'],
+            createdBy: auth()->user()
+        );
+
+        $formatted = MoneyFormatter::format($amountMinor, $tenant);
+        return back()->with('status', "Adjustment {$adjustment->reference_number} of {$formatted} ({$adjustment->adjustment_type}) applied.");
+    }
+
+    public function voidPayment(
+        Request $request,
+        Student $student,
+        Payment $payment,
+        UniversalFeeService $feeService
+    ): RedirectResponse {
+        $tenant = app('currentTenant');
+
+        if (auth()->user()?->isParent()) {
+            abort(403, 'Parent accounts are not authorized to void payments.');
+        }
+
+        if (!$tenant || $student->tenant_id !== $tenant->id || $payment->tenant_id !== $tenant->id || $payment->student_id !== $student->id) {
+            abort(404, 'Unauthorized payment access.');
+        }
+
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'min:3', 'max:500'],
+        ]);
+
+        $feeService->voidPayment(
+            payment: $payment,
+            reason: $validated['reason'],
+            voidedBy: auth()->user()
+        );
+
+        return back()->with('status', "Payment {$payment->receipt_number} has been voided. Ledger balances restored.");
+    }
+
+    public function printReceipt(Student $student, Payment $payment, Request $request): Response
+    {
+        $tenant = app('currentTenant');
+
+        if (!$tenant || $student->tenant_id !== $tenant->id || $payment->tenant_id !== $tenant->id || $payment->student_id !== $student->id) {
+            abort(404, 'Unauthorized access.');
+        }
+
+        if (auth()->user()?->isParent()) {
+            $isOwnChild = auth()->user()->children()->contains('id', $student->id);
+            if (!$isOwnChild) {
+                abort(404, 'Unauthorized child access.');
+            }
+        }
+
+        $payment->load(['allocations.ledger.feeHead', 'student.currentEnrollment.schoolClass', 'student.currentEnrollment.section', 'guardian', 'collector']);
+
+        $viewData = compact('tenant', 'student', 'payment');
+
+        if ($request->has('pdf')) {
+            $pdf = Pdf::loadView('tenant.finance.pdf.receipt', $viewData)->setPaper('a5', 'landscape');
+            return $pdf->download("Receipt_{$payment->receipt_number}.pdf");
+        }
+
+        return response()->view('tenant.finance.pdf.receipt', $viewData);
+    }
+
+    public function printInvoice(Student $student, StudentFeeLedger $ledger, Request $request): Response
+    {
+        $tenant = app('currentTenant');
+
+        if (!$tenant || $student->tenant_id !== $tenant->id || $ledger->tenant_id !== $tenant->id || $ledger->student_id !== $student->id) {
+            abort(404, 'Unauthorized access.');
+        }
+
+        if (auth()->user()?->isParent()) {
+            $isOwnChild = auth()->user()->children()->contains('id', $student->id);
+            if (!$isOwnChild) {
+                abort(404, 'Unauthorized child access.');
+            }
+        }
+
+        $ledger->load(['feeHead.taxRate', 'feeStructure', 'student.currentEnrollment.schoolClass', 'student.currentEnrollment.section', 'adjustments']);
+
+        $viewData = compact('tenant', 'student', 'ledger');
+
+        if ($request->has('pdf')) {
+            $pdf = Pdf::loadView('tenant.finance.pdf.invoice', $viewData)->setPaper('a4', 'portrait');
+            return $pdf->download("Invoice_{$ledger->invoice_number}.pdf");
+        }
+
+        return response()->view('tenant.finance.pdf.invoice', $viewData);
+    }
+}
