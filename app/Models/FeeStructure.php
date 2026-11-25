@@ -25,13 +25,25 @@ class FeeStructure extends Model
         'amount',
         'due_date',
         'is_optional',
+        'is_admission_fee',
     ];
 
     protected $casts = [
         'amount' => 'integer',
         'due_date' => 'date',
         'is_optional' => 'boolean',
+        'is_admission_fee' => 'boolean',
     ];
+
+    public function getEffectiveFineRuleAttribute(): ?FineRule
+    {
+        return $this->fineRule ?? $this->academicQuarter?->fineRule;
+    }
+
+    public function getEffectiveDueDateAttribute(): ?\Carbon\Carbon
+    {
+        return $this->due_date ?? $this->academicQuarter?->due_date ?? $this->academicQuarter?->end_date;
+    }
 
     public function tenant(): BelongsTo
     {

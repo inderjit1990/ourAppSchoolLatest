@@ -12,15 +12,36 @@
     showQuarterModal: false,
     showEditQuarterModal: false,
     showStudentAssignModal: false,
+    showApplyQuarterModal: false,
+    applyQuarterId: '',
+    applyQuarterName: '',
+    applyQuarterClassId: 'all',
+    applyQuarterClassName: '',
+    openApplyQuarter(quarterId, classId, quarterName, className) {
+        this.applyQuarterId = quarterId;
+        this.applyQuarterClassId = classId;
+        this.applyQuarterName = quarterName;
+        this.applyQuarterClassName = className;
+        this.showApplyQuarterModal = true;
+    },
     bulkStructureId: '{{ $structures->first()?->id ?? '' }}',
     bulkClassId: 'all',
     assignStructureId: '{{ $structures->first()?->id ?? '' }}',
     assignStudentId: '{{ $students->first()?->id ?? '' }}',
+    assignedMap: {{ json_encode($assignedMap ?? []) }},
+    isAssigned(studentId, structureId) {
+        if (!studentId || !structureId) return false;
+        return (this.assignedMap[studentId] || []).includes(structureId);
+    },
     openAssignToStudent(structureId) {
         if (structureId) {
             this.assignStructureId = structureId;
         }
         this.showStudentAssignModal = true;
+    },
+    newStructure: {
+        academic_quarter_id: '',
+        is_admission_fee: false,
     },
     editHead: {
         id: '',
@@ -53,6 +74,7 @@
         due_date: '',
         fine_rule_id: '',
         is_optional: false,
+        is_admission_fee: false,
         action: ''
     },
     openEditStructure(st, amountDec, dueDateFormatted) {
@@ -67,6 +89,7 @@
         this.editStructure.due_date = dueDateFormatted;
         this.editStructure.fine_rule_id = st.fine_rule_id || '';
         this.editStructure.is_optional = !!st.is_optional;
+        this.editStructure.is_admission_fee = !!st.is_admission_fee;
         this.editStructure.action = '{{ url('/finance/fee-structures') }}/' + st.id;
         this.showEditStructureModal = true;
     },
@@ -78,6 +101,7 @@
         start_date: '',
         end_date: '',
         due_date: '',
+        fine_rule_id: '',
         is_active: true,
         action: ''
     },
@@ -89,6 +113,7 @@
         this.editQuarter.start_date = startDate || '';
         this.editQuarter.end_date = endDate || '';
         this.editQuarter.due_date = dueDate || '';
+        this.editQuarter.fine_rule_id = q.fine_rule_id || '';
         this.editQuarter.is_active = !!q.is_active;
         this.editQuarter.action = '{{ url('/finance/quarters') }}/' + q.id;
         this.showEditQuarterModal = true;
@@ -128,6 +153,12 @@
         </div>
     @endif
 
+    @if (session('error'))
+        <div class="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 font-semibold">
+            ⚠️ {{ session('error') }}
+        </div>
+    @endif
+
     @if ($errors->any())
         <div class="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700">
             <ul class="list-disc list-inside">
@@ -154,91 +185,190 @@
         </button>
     </div>
 
-    <!-- Active Fee Structures Table -->
-    <div class="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
-        <div class="p-6 border-b border-gray-100 flex justify-between items-center">
+    <!-- Active Fee Structures Section (Grouped by Class & Quarter) -->
+    <div class="space-y-6">
+        <div class="flex items-center justify-between">
             <div>
-                <h3 class="font-bold text-gray-900 text-base">Active Fee Schedules</h3>
-                <p class="text-xs text-gray-500">Amounts displayed directly in campus currency ({{ $tenant->currency() }} {{ $tenant->currencySymbol() }}).</p>
+                <h3 class="font-bold text-gray-900 text-lg">Active Fee Schedules</h3>
+                <p class="text-xs text-gray-500">Grouped by Class and Quarter with one-click actions to apply all quarter fees to students.</p>
             </div>
-            <span class="text-xs text-gray-400 font-semibold">{{ $structures->count() }} Schedules</span>
+            <span class="text-xs font-bold text-gray-500 bg-gray-100 px-3 py-1 rounded-full border border-gray-200">
+                {{ $structures->count() }} Total Schedules
+            </span>
         </div>
 
-        <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs text-gray-600">
-                <thead class="bg-gray-50 uppercase font-bold text-gray-500 border-b border-gray-200">
-                    <tr>
-                        <th class="px-6 py-3.5">Schedule / Term</th>
-                        <th class="px-6 py-3.5">Quarter / Period</th>
-                        <th class="px-6 py-3.5">Academic Session</th>
-                        <th class="px-6 py-3.5">Applicable Grade</th>
-                        <th class="px-6 py-3.5">Fee Head</th>
-                        <th class="px-6 py-3.5">Cycle</th>
-                        <th class="px-6 py-3.5">Base Amount</th>
-                        <th class="px-6 py-3.5">Due Date</th>
-                        <th class="px-6 py-3.5">Late Fine Rule</th>
-                        <th class="px-6 py-3.5 text-right">Actions</th>
-                    </tr>
-                </thead>
-                <tbody class="divide-y divide-gray-200">
-                    @forelse($structures as $st)
-                    <tr class="hover:bg-gray-50">
-                        <td class="px-6 py-3.5 font-bold text-gray-900">{{ $st->name }}</td>
-                        <td class="px-6 py-3.5">
-                            @if($st->academicQuarter)
-                                <span class="px-2 py-0.5 rounded font-semibold text-[11px] bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap">
-                                    📅 {{ $st->academicQuarter->name }}
+        @php
+            $hasAnyStructures = false;
+            foreach ($groupedStructures as $classData) {
+                if (!empty($classData['quarters'])) {
+                    $hasAnyStructures = true;
+                    break;
+                }
+            }
+        @endphp
+
+        @if(!$hasAnyStructures)
+            <div class="bg-white rounded-2xl border border-gray-200 p-8 text-center text-gray-400">
+                <span class="text-2xl block mb-2">📋</span>
+                <p class="text-sm font-semibold text-gray-600">No fee structures created yet.</p>
+                <p class="text-xs text-gray-400 mt-1">Click '+ Create Fee Structure' above to schedule quarterly tuition or admission fees.</p>
+            </div>
+        @else
+            @foreach($groupedStructures as $classKey => $classData)
+                @if(!empty($classData['quarters']))
+                    <div class="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden space-y-4">
+                        <!-- Class Header Bar -->
+                        <div class="bg-gradient-to-r from-gray-50 to-blue-50/50 px-6 py-4 border-b border-gray-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div class="flex items-center gap-2.5">
+                                <span class="w-8 h-8 rounded-xl bg-blue-600 text-white font-extrabold text-xs flex items-center justify-center shadow-xs">
+                                    {{ $classData['class_id'] === 'all' ? '🌐' : '🏫' }}
                                 </span>
-                            @else
-                                <span class="text-gray-400 text-[11px]">—</span>
-                            @endif
-                        </td>
-                        <td class="px-6 py-3.5">{{ $st->academicYear?->name }}</td>
-                        <td class="px-6 py-3.5">
-                            <span class="px-2 py-0.5 rounded font-semibold text-[11px] {{ $st->schoolClass ? 'bg-blue-50 text-blue-700' : 'bg-gray-100 text-gray-700' }}">
-                                {{ $st->schoolClass?->name ?? 'All Classes' }}
-                            </span>
-                        </td>
-                        <td class="px-6 py-3.5 font-semibold text-gray-800">{{ $st->feeHead?->name }}</td>
-                        <td class="px-6 py-3.5 capitalize">{{ str_replace('_', ' ', $st->billing_cycle) }}</td>
-                        <td class="px-6 py-3.5 font-bold font-mono text-gray-900">
-                            {{ \App\Support\MoneyFormatter::format($st->amount, $tenant) }}
-                        </td>
-                        <td class="px-6 py-3.5 font-mono text-gray-700">{{ $st->due_date->format('M d, Y') }}</td>
-                        <td class="px-6 py-3.5 text-gray-500">
-                            {{ $st->fineRule?->name ?? 'None' }}
-                        </td>
-                        <td class="px-6 py-3.5 text-right whitespace-nowrap space-x-1">
-                            <button type="button"
-                                    @click="openEditStructure({{ $st->toJson() }}, '{{ number_format($st->amount / (10 ** $tenant->currencyMinorUnits()), 2, '.', '') }}', '{{ $st->due_date->format('Y-m-d') }}')"
-                                    class="px-2.5 py-1 text-xs font-bold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg border border-gray-200 transition inline-flex items-center gap-1"
-                                    title="Edit Fee Schedule">
-                                ✏️ Edit
-                            </button>
-                            <button type="button"
-                                    @click="openAssignToStudent('{{ $st->id }}')"
-                                    class="px-2.5 py-1 text-xs font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 rounded-lg border border-purple-200 transition inline-flex items-center gap-1"
-                                    title="Assign this fee schedule to a single student">
-                                👤 To Student
-                            </button>
-                            <button type="button"
-                                    @click="bulkStructureId = '{{ $st->id }}'; bulkClassId = '{{ $st->school_class_id ?? 'all' }}'; showBulkModal = true"
-                                    class="px-2.5 py-1 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg border border-blue-200 transition inline-flex items-center gap-1"
-                                    title="Assign to all students in class">
-                                ⚡ Class Bulk
-                            </button>
-                        </td>
-                    </tr>
-                    @empty
-                    <tr>
-                        <td colspan="10" class="px-6 py-8 text-center text-gray-400">
-                            No fee structures created yet. Click '+ Create Fee Structure' to schedule tuition schedules.
-                        </td>
-                    </tr>
-                    @endforelse
-                </tbody>
-            </table>
-        </div>
+                                <div>
+                                    <h4 class="font-extrabold text-gray-900 text-base flex items-center gap-2">
+                                        <span>{{ $classData['class_name'] }}</span>
+                                    </h4>
+                                    <p class="text-[11px] text-gray-500">
+                                        {{ count($classData['quarters']) }} Quarter/Billing Section(s) configured
+                                    </p>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <button type="button"
+                                        @click="bulkClassId = '{{ $classData['class_id'] }}'; showBulkModal = true"
+                                        class="px-3 py-1.5 text-xs font-bold text-blue-700 bg-white hover:bg-blue-50 border border-blue-200 rounded-xl shadow-xs transition">
+                                    ⚡ Class Bulk Invoices
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Quarter Sub-Sections inside this Class -->
+                        <div class="p-5 space-y-5">
+                            @foreach($classData['quarters'] as $qKey => $qData)
+                                <div class="rounded-xl border border-gray-200 bg-white overflow-hidden shadow-xs">
+                                    <!-- Quarter Sub-Header with 1-Button Action -->
+                                    <div class="bg-gray-50/90 px-4 py-3 border-b border-gray-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <span class="font-extrabold text-gray-800 text-xs sm:text-sm">
+                                                {{ $qData['quarter_name'] }}
+                                            </span>
+                                            @if($qData['quarter_code'])
+                                                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 uppercase">
+                                                    {{ $qData['quarter_code'] }}
+                                                </span>
+                                            @endif
+                                            @if($qData['due_date'])
+                                                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-gray-100 text-gray-700 border border-gray-200">
+                                                    Due: {{ $qData['due_date']->format('M d, Y') }}
+                                                </span>
+                                            @endif
+                                            @if($qData['fine_rule'])
+                                                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                                    Late Fine: {{ $qData['fine_rule']->name }}
+                                                </span>
+                                            @endif
+                                            <span class="text-[11px] text-gray-400 font-medium">
+                                                • {{ $qData['structures']->count() }} Schedule(s)
+                                                • Total: <strong class="font-mono text-gray-900">{{ \App\Support\MoneyFormatter::format($qData['total_amount'], $tenant) }}</strong>
+                                            </span>
+                                        </div>
+
+                                        <div class="flex items-center gap-2">
+                                            @if($qData['quarter_id'])
+                                                <button type="button"
+                                                        @click="openApplyQuarter('{{ $qData['quarter_id'] }}', '{{ $classData['class_id'] }}', '{{ addslashes($qData['quarter_name']) }}', '{{ addslashes($classData['class_name']) }}')"
+                                                        class="px-3.5 py-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs transition inline-flex items-center gap-1.5 whitespace-nowrap">
+                                                    <span>⚡</span>
+                                                    <span>Apply {{ $qData['quarter_name'] }} Fees to {{ $classData['class_id'] === 'all' ? 'All Classes' : $classData['class_name'] }}</span>
+                                                </button>
+                                            @endif
+                                        </div>
+                                    </div>
+
+                                    <!-- Table of Fee Schedules in this Quarter -->
+                                    <div class="overflow-x-auto">
+                                        <table class="w-full text-left text-xs text-gray-600">
+                                            <thead class="bg-gray-50/50 uppercase font-bold text-gray-500 border-b border-gray-200 text-[11px]">
+                                                <tr>
+                                                    <th class="px-4 py-2.5">Schedule Name</th>
+                                                    <th class="px-4 py-2.5">Fee Head</th>
+                                                    <th class="px-4 py-2.5">Cycle</th>
+                                                    <th class="px-4 py-2.5 font-mono text-right">Base Amount</th>
+                                                    <th class="px-4 py-2.5">Effective Due Date</th>
+                                                    <th class="px-4 py-2.5">Late Fine Rule</th>
+                                                    <th class="px-4 py-2.5 text-right">Actions</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody class="divide-y divide-gray-100">
+                                                @foreach($qData['structures'] as $st)
+                                                <tr class="hover:bg-gray-50/70 transition">
+                                                    <td class="px-4 py-2.5 font-bold text-gray-900">
+                                                        <span>{{ $st->name }}</span>
+                                                        @if($st->is_admission_fee)
+                                                            <span class="ml-1.5 px-1.5 py-0.2 rounded text-[10px] font-bold uppercase bg-amber-100 text-amber-800 border border-amber-300">
+                                                                🎓 Admission
+                                                            </span>
+                                                        @endif
+                                                    </td>
+                                                    <td class="px-4 py-2.5 font-semibold text-gray-800">
+                                                        {{ $st->feeHead?->name }}
+                                                        <span class="text-[10px] text-gray-400 font-mono">({{ $st->feeHead?->code }})</span>
+                                                    </td>
+                                                    <td class="px-4 py-2.5 capitalize">{{ str_replace('_', ' ', $st->billing_cycle) }}</td>
+                                                    <td class="px-4 py-2.5 font-bold font-mono text-gray-900 text-right">
+                                                        {{ \App\Support\MoneyFormatter::format($st->amount, $tenant) }}
+                                                    </td>
+                                                    <td class="px-4 py-2.5 font-mono text-gray-700 whitespace-nowrap">
+                                                        @if($st->effective_due_date)
+                                                            {{ $st->effective_due_date->format('M d, Y') }}
+                                                            @if($st->academicQuarter && !$st->due_date)
+                                                                <span class="text-[10px] text-indigo-600 block">(From Quarter)</span>
+                                                            @endif
+                                                        @else
+                                                            —
+                                                        @endif
+                                                    </td>
+                                                    <td class="px-4 py-2.5 text-gray-600">
+                                                        @if($st->effective_fine_rule)
+                                                            <span class="font-medium">{{ $st->effective_fine_rule->name }}</span>
+                                                            @if($st->academicQuarter?->fineRule && !$st->fine_rule_id)
+                                                                <span class="text-[10px] text-indigo-600 block">(From Quarter)</span>
+                                                            @endif
+                                                        @else
+                                                            <span class="text-gray-400">None</span>
+                                                        @endif
+                                                    </td>
+                                                    <td class="px-4 py-2.5 text-right whitespace-nowrap space-x-1">
+                                                        <button type="button"
+                                                                @click="openEditStructure({{ $st->toJson() }}, '{{ number_format($st->amount / (10 ** $tenant->currencyMinorUnits()), 2, '.', '') }}', '{{ $st->due_date?->format('Y-m-d') ?? '' }}')"
+                                                                class="px-2 py-1 text-xs font-bold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg border border-gray-200 transition inline-flex items-center gap-1"
+                                                                title="Edit Fee Schedule">
+                                                            ✏️ Edit
+                                                        </button>
+                                                        <button type="button"
+                                                                @click="openAssignToStudent('{{ $st->id }}')"
+                                                                class="px-2 py-1 text-xs font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 rounded-lg border border-purple-200 transition inline-flex items-center gap-1"
+                                                                title="Assign this fee schedule to a single student">
+                                                            👤 To Student
+                                                        </button>
+                                                        <button type="button"
+                                                                @click="bulkStructureId = '{{ $st->id }}'; bulkClassId = '{{ $st->school_class_id ?? 'all' }}'; showBulkModal = true"
+                                                                class="px-2 py-1 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg border border-blue-200 transition inline-flex items-center gap-1"
+                                                                title="Assign to all students in class">
+                                                            ⚡ Class Bulk
+                                                        </button>
+                                                    </td>
+                                                </tr>
+                                                @endforeach
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            @endforeach
+                        </div>
+                    </div>
+                @endif
+            @endforeach
+        @endif
     </div>
 
     <!-- Academic Quarters & Term Dates Management Table -->
@@ -252,7 +382,7 @@
                     </span>
                 </div>
                 <p class="text-xs text-gray-500 mt-0.5">
-                    Define and manage billing quarters with calendar start dates, end dates, and payment deadlines.
+                    Define billing quarters with calendar start dates, end dates, payment deadlines, and quarter-wide late fine rules.
                 </p>
             </div>
             <div class="flex items-center gap-2">
@@ -277,6 +407,7 @@
                         <th class="px-6 py-3.5">Start Date</th>
                         <th class="px-6 py-3.5">End Date</th>
                         <th class="px-6 py-3.5">Default Due Date</th>
+                        <th class="px-6 py-3.5">Quarter Fine Rule</th>
                         <th class="px-6 py-3.5">Linked Schedules</th>
                         <th class="px-6 py-3.5 text-center">Status</th>
                         <th class="px-6 py-3.5 text-right">Actions</th>
@@ -310,6 +441,9 @@
                         <td class="px-6 py-3.5 font-mono font-semibold text-blue-700">
                             {{ $q->due_date ? $q->due_date->format('M d, Y') : '—' }}
                         </td>
+                        <td class="px-6 py-3.5 text-gray-600">
+                            {{ $q->fineRule?->name ?? 'None' }}
+                        </td>
                         <td class="px-6 py-3.5 font-mono font-bold text-gray-700">
                             {{ $q->feeStructures()->count() }} Schedules
                         </td>
@@ -324,7 +458,7 @@
                             <button type="button"
                                     @click="openEditQuarter({{ $q->toJson() }}, '{{ $q->start_date?->format('Y-m-d') }}', '{{ $q->end_date?->format('Y-m-d') }}', '{{ $q->due_date?->format('Y-m-d') }}')"
                                     class="px-2.5 py-1 text-xs font-bold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg border border-gray-200 transition inline-flex items-center gap-1">
-                                ✏️ Edit Dates
+                                ✏️ Edit Dates &amp; Fine
                             </button>
                             <form action="{{ route('tenant.finance.quarters.destroy', $q->id) }}" method="POST" class="inline-block" onsubmit="return confirm('Remove quarter {{ $q->name }}?');">
                                 @csrf
@@ -337,7 +471,7 @@
                     </tr>
                     @empty
                     <tr>
-                        <td colspan="8" class="px-6 py-8 text-center text-gray-400">
+                        <td colspan="9" class="px-6 py-8 text-center text-gray-400">
                             No quarters registered yet. Click <strong>'+ Add Quarter'</strong> or <strong>'⚡ Auto-Generate 4 Quarters'</strong> to set up Q1–Q4 with calendar dates.
                         </td>
                     </tr>
@@ -444,9 +578,10 @@
                 @csrf
                 <div>
                     <label class="block text-xs font-semibold text-gray-700">Schedule Name *</label>
-                    <input type="text" name="name" required placeholder="e.g. Q1 Tuition (Grade 10) or Annual Lab Fee"
+                    <input type="text" name="name" required placeholder="e.g. Q1 Tuition (Grade 10), Annual Lab Fee, or Admission Fee"
                            class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs outline-none">
                 </div>
+
                 <div class="grid grid-cols-2 gap-3">
                     <div>
                         <label class="block text-xs font-semibold text-gray-700">Academic Session *</label>
@@ -457,15 +592,39 @@
                         </select>
                     </div>
                     <div>
-                        <label class="block text-xs font-semibold text-gray-700">Academic Quarter / Term (Optional)</label>
-                        <select name="academic_quarter_id" class="mt-1 block w-full rounded-xl border border-gray-300 p-2 text-xs outline-none bg-white">
+                        <label class="block text-xs font-semibold text-gray-700">Academic Quarter / Term</label>
+                        <select name="academic_quarter_id" x-model="newStructure.academic_quarter_id" class="mt-1 block w-full rounded-xl border border-gray-300 p-2 text-xs outline-none bg-white font-medium">
                             <option value="">None / Custom Billing Period</option>
                             @foreach($quarters as $q)
-                                <option value="{{ $q->id }}">{{ $q->name }} ({{ $q->academicYear?->name }})</option>
+                                <option value="{{ $q->id }}">
+                                    📅 {{ $q->name }} (Due: {{ $q->due_date ? $q->due_date->format('M d, Y') : 'Quarter End' }})
+                                </option>
                             @endforeach
                         </select>
                     </div>
                 </div>
+
+                <!-- Info banner when Quarter is selected: auto-inherits billing cycle, due date, and fine rule -->
+                <div x-show="newStructure.academic_quarter_id" class="p-3 bg-indigo-50 border border-indigo-200 rounded-xl text-xs text-indigo-900 space-y-1">
+                    <div class="font-bold flex items-center gap-1.5">
+                        <span>⚡ Quarter-Linked Schedule</span>
+                    </div>
+                    <p class="text-[11px] text-indigo-700">
+                        Billing cycle is set to <strong>Quarterly</strong>. The payment due date and late fine rule are inherited directly from the selected quarter's settings.
+                    </p>
+                </div>
+
+                <!-- Checkbox for One-Time Admission Fee (only shown when no quarter is selected) -->
+                <div x-show="!newStructure.academic_quarter_id" class="p-3 bg-amber-50/70 border border-amber-200 rounded-xl space-y-1">
+                    <label class="flex items-center gap-2 cursor-pointer text-xs text-amber-900 font-bold">
+                        <input type="checkbox" name="is_admission_fee" value="1" x-model="newStructure.is_admission_fee" class="rounded border-amber-300 text-amber-600 focus:ring-amber-500">
+                        <span>🎓 One-Time Admission Fee (New Admissions Only)</span>
+                    </label>
+                    <p class="text-[11px] text-amber-700 pl-6">
+                        Billed once upon student registration. Existing students cannot be billed multiple times for admission fees.
+                    </p>
+                </div>
+
                 <div class="grid grid-cols-2 gap-3">
                     <div>
                         <label class="block text-xs font-semibold text-gray-700">Target Grade / Class</label>
@@ -485,27 +644,35 @@
                         </select>
                     </div>
                 </div>
+
+                <!-- Amount & Billing Cycle (Billing cycle only needed if no quarter selected) -->
                 <div class="grid grid-cols-2 gap-3">
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-700">Billing Cycle *</label>
-                        <select name="billing_cycle" required class="mt-1 block w-full rounded-xl border border-gray-300 p-2 text-xs outline-none bg-white">
-                            <option value="quarterly">Quarterly</option>
-                            <option value="termly">Termly</option>
-                            <option value="monthly">Monthly</option>
-                            <option value="annual">Annual</option>
-                            <option value="one_time">One-Time</option>
-                        </select>
-                    </div>
                     <div>
                         <label class="block text-xs font-semibold text-gray-700">Amount ({{ $tenant->currencySymbol() }}) *</label>
                         <input type="number" step="0.01" min="0" name="amount_decimal" required placeholder="e.g. 12500.00"
                                class="mt-1 block w-full rounded-xl border border-gray-300 p-2 text-xs outline-none font-mono">
                     </div>
+                    <div x-show="!newStructure.academic_quarter_id && !newStructure.is_admission_fee">
+                        <label class="block text-xs font-semibold text-gray-700">Billing Cycle *</label>
+                        <select name="billing_cycle" class="mt-1 block w-full rounded-xl border border-gray-300 p-2 text-xs outline-none bg-white">
+                            <option value="one_time">One-Time</option>
+                            <option value="monthly">Monthly</option>
+                            <option value="quarterly">Quarterly</option>
+                            <option value="termly">Termly</option>
+                            <option value="annual">Annual</option>
+                        </select>
+                    </div>
+                    <div x-show="!newStructure.academic_quarter_id && newStructure.is_admission_fee" class="flex flex-col justify-center">
+                        <span class="block text-xs font-semibold text-gray-500">Billing Cycle</span>
+                        <span class="text-xs font-bold text-amber-800 bg-amber-50 px-2.5 py-1.5 rounded-xl border border-amber-200 mt-1">One-Time (Admission)</span>
+                    </div>
                 </div>
-                <div class="grid grid-cols-2 gap-3">
+
+                <!-- Due Date & Late Fine Rule (Only needed if no quarter selected) -->
+                <div class="grid grid-cols-2 gap-3" x-show="!newStructure.academic_quarter_id">
                     <div>
                         <label class="block text-xs font-semibold text-gray-700">Due Date *</label>
-                        <input type="date" name="due_date" required value="{{ date('Y-m-d', strtotime('+30 days')) }}"
+                        <input type="date" name="due_date" value="{{ date('Y-m-d', strtotime('+30 days')) }}"
                                class="mt-1 block w-full rounded-xl border border-gray-300 p-2 text-xs outline-none">
                     </div>
                     <div>
@@ -518,6 +685,7 @@
                         </select>
                     </div>
                 </div>
+
                 <div class="flex items-center gap-2">
                     <label class="flex items-center gap-2 cursor-pointer text-xs text-gray-700">
                         <input type="checkbox" name="is_optional" value="1" class="rounded border-gray-300 text-blue-600 focus:ring-blue-500">
@@ -536,14 +704,17 @@
     <div x-show="showBulkModal" x-cloak class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
         <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl" @click.away="showBulkModal = false">
             <h3 class="text-base font-bold text-gray-900 mb-1">Generate Class Invoices</h3>
-            <p class="text-xs text-gray-500 mb-4">Bills active enrolled students for the selected fee schedule.</p>
+            <p class="text-xs text-gray-500 mb-4">Bills active enrolled students for the selected fee schedule. Duplicate assignments are automatically prevented.</p>
             <form action="{{ route('tenant.finance.bulk-invoices') }}" method="POST" class="space-y-4">
                 @csrf
                 <div>
                     <label class="block text-xs font-semibold text-gray-700">Select Fee Schedule *</label>
                     <select name="fee_structure_id" x-model="bulkStructureId" required class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs outline-none bg-white">
                         @foreach($structures as $st)
-                            <option value="{{ $st->id }}">{{ $st->name }} ({{ \App\Support\MoneyFormatter::format($st->amount, $tenant) }})</option>
+                            <option value="{{ $st->id }}">
+                                {{ $st->name }} ({{ \App\Support\MoneyFormatter::format($st->amount, $tenant) }})
+                                @if($st->is_admission_fee) — [Admission Fee] @endif
+                            </option>
                         @endforeach
                     </select>
                 </div>
@@ -564,6 +735,15 @@
                             <option value="{{ $p->id }}">{{ $p->name }}</option>
                         @endforeach
                     </select>
+                </div>
+                <div class="p-3 bg-amber-50/70 border border-amber-200 rounded-xl space-y-1">
+                    <label class="flex items-center gap-2 cursor-pointer text-xs text-amber-900 font-bold">
+                        <input type="checkbox" name="force_reapply" value="1" class="rounded border-amber-300 text-amber-600 focus:ring-amber-500">
+                        <span>🔄 Re-apply to all students even if already assigned</span>
+                    </label>
+                    <p class="text-[11px] text-amber-700 pl-6">
+                        If selected, students who already have this fee schedule will have their unpaid invoices refreshed/updated to the latest amounts.
+                    </p>
                 </div>
                 <div class="flex justify-end gap-2 pt-2 border-t border-gray-100">
                     <button type="button" @click="showBulkModal = false" class="px-4 py-2 text-xs font-semibold text-gray-600 bg-gray-100 rounded-lg">Cancel</button>
@@ -648,15 +828,37 @@
                         </select>
                     </div>
                     <div>
-                        <label class="block text-xs font-semibold text-gray-700">Academic Quarter / Term (Optional)</label>
-                        <select name="academic_quarter_id" x-model="editStructure.academic_quarter_id" class="mt-1 block w-full rounded-xl border border-gray-300 p-2 text-xs outline-none bg-white">
+                        <label class="block text-xs font-semibold text-gray-700">Academic Quarter / Term</label>
+                        <select name="academic_quarter_id" x-model="editStructure.academic_quarter_id" class="mt-1 block w-full rounded-xl border border-gray-300 p-2 text-xs outline-none bg-white font-medium">
                             <option value="">None / Custom Billing Period</option>
                             @foreach($quarters as $q)
-                                <option value="{{ $q->id }}">{{ $q->name }} ({{ $q->academicYear?->name }})</option>
+                                <option value="{{ $q->id }}">{{ $q->name }}</option>
                             @endforeach
                         </select>
                     </div>
                 </div>
+
+                <!-- Info banner when Quarter is selected in Edit Modal -->
+                <div x-show="editStructure.academic_quarter_id" class="p-3 bg-indigo-50 border border-indigo-200 rounded-xl text-xs text-indigo-900 space-y-1">
+                    <div class="font-bold flex items-center gap-1.5">
+                        <span>⚡ Quarter-Linked Schedule</span>
+                    </div>
+                    <p class="text-[11px] text-indigo-700">
+                        Billing cycle is set to <strong>Quarterly</strong>. The payment due date and late fine rule are inherited directly from the selected quarter.
+                    </p>
+                </div>
+
+                <!-- Checkbox for One-Time Admission Fee in Edit Modal -->
+                <div x-show="!editStructure.academic_quarter_id" class="p-3 bg-amber-50/70 border border-amber-200 rounded-xl space-y-1">
+                    <label class="flex items-center gap-2 cursor-pointer text-xs text-amber-900 font-bold">
+                        <input type="checkbox" name="is_admission_fee" value="1" x-model="editStructure.is_admission_fee" class="rounded border-amber-300 text-amber-600 focus:ring-amber-500">
+                        <span>🎓 One-Time Admission Fee (New Admissions Only)</span>
+                    </label>
+                    <p class="text-[11px] text-amber-700 pl-6">
+                        Billed once upon student registration.
+                    </p>
+                </div>
+
                 <div class="grid grid-cols-2 gap-3">
                     <div>
                         <label class="block text-xs font-semibold text-gray-700">Target Grade / Class</label>
@@ -676,27 +878,35 @@
                         </select>
                     </div>
                 </div>
+
+                <!-- Amount & Billing Cycle (only if no quarter selected) -->
                 <div class="grid grid-cols-2 gap-3">
-                    <div>
-                        <label class="block text-xs font-semibold text-gray-700">Billing Cycle *</label>
-                        <select name="billing_cycle" x-model="editStructure.billing_cycle" required class="mt-1 block w-full rounded-xl border border-gray-300 p-2 text-xs outline-none bg-white">
-                            <option value="quarterly">Quarterly</option>
-                            <option value="termly">Termly</option>
-                            <option value="monthly">Monthly</option>
-                            <option value="annual">Annual</option>
-                            <option value="one_time">One-Time</option>
-                        </select>
-                    </div>
                     <div>
                         <label class="block text-xs font-semibold text-gray-700">Amount ({{ $tenant->currencySymbol() }}) *</label>
                         <input type="number" step="0.01" min="0" name="amount_decimal" x-model="editStructure.amount_decimal" required
                                class="mt-1 block w-full rounded-xl border border-gray-300 p-2 text-xs outline-none font-mono">
                     </div>
+                    <div x-show="!editStructure.academic_quarter_id && !editStructure.is_admission_fee">
+                        <label class="block text-xs font-semibold text-gray-700">Billing Cycle *</label>
+                        <select name="billing_cycle" x-model="editStructure.billing_cycle" class="mt-1 block w-full rounded-xl border border-gray-300 p-2 text-xs outline-none bg-white">
+                            <option value="one_time">One-Time</option>
+                            <option value="monthly">Monthly</option>
+                            <option value="quarterly">Quarterly</option>
+                            <option value="termly">Termly</option>
+                            <option value="annual">Annual</option>
+                        </select>
+                    </div>
+                    <div x-show="!editStructure.academic_quarter_id && editStructure.is_admission_fee" class="flex flex-col justify-center">
+                        <span class="block text-xs font-semibold text-gray-500">Billing Cycle</span>
+                        <span class="text-xs font-bold text-amber-800 bg-amber-50 px-2.5 py-1.5 rounded-xl border border-amber-200 mt-1">One-Time (Admission)</span>
+                    </div>
                 </div>
-                <div class="grid grid-cols-2 gap-3">
+
+                <!-- Due Date & Late Fine Rule (only if no quarter selected) -->
+                <div class="grid grid-cols-2 gap-3" x-show="!editStructure.academic_quarter_id">
                     <div>
                         <label class="block text-xs font-semibold text-gray-700">Due Date *</label>
-                        <input type="date" name="due_date" x-model="editStructure.due_date" required
+                        <input type="date" name="due_date" x-model="editStructure.due_date"
                                class="mt-1 block w-full rounded-xl border border-gray-300 p-2 text-xs outline-none">
                     </div>
                     <div>
@@ -709,6 +919,7 @@
                         </select>
                     </div>
                 </div>
+
                 <div class="flex items-center gap-2">
                     <label class="flex items-center gap-2 cursor-pointer text-xs text-gray-700">
                         <input type="checkbox" name="is_optional" value="1" x-model="editStructure.is_optional" class="rounded border-gray-300 text-blue-600 focus:ring-blue-500">
@@ -762,10 +973,20 @@
                         <input type="date" name="end_date" required class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs outline-none">
                     </div>
                 </div>
-                <div>
-                    <label class="block text-xs font-semibold text-gray-700">Default Due Date (Optional)</label>
-                    <input type="date" name="due_date" class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs outline-none">
-                    <p class="text-[11px] text-gray-400 mt-1">Fee schedules linked to this quarter will default to this payment deadline.</p>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-semibold text-gray-700">Default Due Date</label>
+                        <input type="date" name="due_date" class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-gray-700">Quarter Fine Rule (Optional)</label>
+                        <select name="fine_rule_id" class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs outline-none bg-white">
+                            <option value="">None (No Late Fine)</option>
+                            @foreach($fineRules as $fine)
+                                <option value="{{ $fine->id }}">{{ $fine->name }}</option>
+                            @endforeach
+                        </select>
+                    </div>
                 </div>
                 <div class="flex items-center gap-2">
                     <label class="flex items-center gap-2 cursor-pointer text-xs text-gray-700">
@@ -808,7 +1029,7 @@
                     <div>
                         <label class="block text-xs font-semibold text-gray-700">Quarter Code</label>
                         <input type="text" name="code" x-model="editQuarter.code" placeholder="Q1, Q2, T1"
-                               class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs font-mono uppercase outline-none">
+                           class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs font-mono uppercase outline-none">
                     </div>
                 </div>
                 <div class="grid grid-cols-2 gap-3">
@@ -821,9 +1042,20 @@
                         <input type="date" name="end_date" x-model="editQuarter.end_date" required class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs outline-none">
                     </div>
                 </div>
-                <div>
-                    <label class="block text-xs font-semibold text-gray-700">Default Due Date</label>
-                    <input type="date" name="due_date" x-model="editQuarter.due_date" class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs outline-none">
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-semibold text-gray-700">Default Due Date</label>
+                        <input type="date" name="due_date" x-model="editQuarter.due_date" class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-gray-700">Quarter Fine Rule (Optional)</label>
+                        <select name="fine_rule_id" x-model="editQuarter.fine_rule_id" class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs outline-none bg-white">
+                            <option value="">None (No Late Fine)</option>
+                            @foreach($fineRules as $fine)
+                                <option value="{{ $fine->id }}">{{ $fine->name }}</option>
+                            @endforeach
+                        </select>
+                    </div>
                 </div>
                 <div class="flex items-center gap-2">
                     <label class="flex items-center gap-2 cursor-pointer text-xs text-gray-700">
@@ -849,6 +1081,17 @@
                 </div>
                 <button type="button" @click="showStudentAssignModal = false" class="text-gray-400 hover:text-gray-600 font-bold text-lg">&times;</button>
             </div>
+
+            <!-- Real-time Duplicate Warning Alert -->
+            <div x-show="isAssigned(assignStudentId, assignStructureId)" class="p-3 bg-red-50 border border-red-200 rounded-xl mb-4 text-xs text-red-800 space-y-1">
+                <div class="font-bold flex items-center gap-1.5">
+                    <span>⚠️ Already Assigned</span>
+                </div>
+                <p class="text-[11px] text-red-700">
+                    This fee schedule is already assigned to the selected student. Re-assigning duplicate fee schedules is prevented.
+                </p>
+            </div>
+
             <form action="{{ route('tenant.finance.assign-student-fee') }}" method="POST" class="space-y-4">
                 @csrf
                 <div>
@@ -866,8 +1109,9 @@
                     <label class="block text-xs font-semibold text-gray-700">Select Fee Schedule *</label>
                     <select name="fee_structure_id" x-model="assignStructureId" required class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs outline-none bg-white font-medium">
                         @foreach($structures as $st)
-                            <option value="{{ $st->id }}">
-                                {{ $st->name }} ({{ \App\Support\MoneyFormatter::format($st->amount, $tenant) }}) — {{ $st->feeHead?->name }}
+                            <option value="{{ $st->id }}" :class="isAssigned(assignStudentId, '{{ $st->id }}') ? 'text-gray-400 bg-gray-50' : 'text-gray-900'">
+                                {{ $st->name }} ({{ \App\Support\MoneyFormatter::format($st->amount, $tenant) }})
+                                @if($st->is_admission_fee) — [Admission Fee] @endif
                             </option>
                         @endforeach
                     </select>
@@ -891,7 +1135,73 @@
 
                 <div class="flex justify-end gap-2 pt-2 border-t border-gray-100">
                     <button type="button" @click="showStudentAssignModal = false" class="px-4 py-2 text-xs font-semibold text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">Cancel</button>
-                    <button type="submit" class="px-4 py-2 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 rounded-lg shadow">Assign Fee</button>
+                    <button type="submit"
+                            :disabled="isAssigned(assignStudentId, assignStructureId)"
+                            :class="isAssigned(assignStudentId, assignStructureId) ? 'opacity-50 cursor-not-allowed bg-gray-400' : 'bg-purple-600 hover:bg-purple-700'"
+                            class="px-4 py-2 text-xs font-bold text-white rounded-lg shadow transition">
+                        Assign Fee
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal 9: Apply Quarter Fees to Class Modal -->
+    <div x-show="showApplyQuarterModal" x-cloak class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl" @click.away="showApplyQuarterModal = false">
+            <div class="flex items-center justify-between mb-3 border-b border-gray-100 pb-3">
+                <div>
+                    <h3 class="text-base font-bold text-gray-900">⚡ Apply Quarter Fees to Class</h3>
+                    <p class="text-xs text-gray-500 mt-0.5">
+                        Apply all fee schedules for this quarter to active students of the selected class.
+                    </p>
+                </div>
+                <button type="button" @click="showApplyQuarterModal = false" class="text-gray-400 hover:text-gray-600 text-lg font-bold">&times;</button>
+            </div>
+
+            <div class="bg-indigo-50/70 border border-indigo-200 p-3.5 rounded-xl mb-4 text-xs space-y-1">
+                <div class="flex justify-between">
+                    <span class="text-indigo-600 font-semibold">Quarter / Term:</span>
+                    <strong class="text-indigo-900" x-text="applyQuarterName"></strong>
+                </div>
+                <div class="flex justify-between">
+                    <span class="text-indigo-600 font-semibold">Target Class:</span>
+                    <strong class="text-indigo-900" x-text="applyQuarterClassName"></strong>
+                </div>
+            </div>
+
+            <form action="{{ route('tenant.finance.apply-quarter-fees') }}" method="POST" class="space-y-4">
+                @csrf
+                <input type="hidden" name="academic_quarter_id" :value="applyQuarterId">
+                <input type="hidden" name="school_class_id" :value="applyQuarterClassId">
+
+                <div>
+                    <label class="block text-xs font-semibold text-gray-700">Apply Standard Scholarship / Discount (Optional)</label>
+                    <select name="discount_policy_id" class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs outline-none bg-white">
+                        <option value="">None (Standard Base Tuition)</option>
+                        @foreach($discountPolicies as $p)
+                            <option value="{{ $p->id }}">{{ $p->name }}</option>
+                        @endforeach
+                    </select>
+                </div>
+
+                <div class="p-3 bg-amber-50/70 border border-amber-200 rounded-xl space-y-1">
+                    <label class="flex items-center gap-2 cursor-pointer text-xs text-amber-900 font-bold">
+                        <input type="checkbox" name="force_reapply" value="1" class="rounded border-amber-300 text-amber-600 focus:ring-amber-500">
+                        <span>🔄 Re-apply to all students even if already assigned</span>
+                    </label>
+                    <p class="text-[11px] text-amber-700 pl-6">
+                        If checked, students with existing unpaid invoices for this quarter will have their amounts refreshed to match the schedule.
+                    </p>
+                </div>
+
+                <div class="flex justify-end gap-2 pt-2 border-t border-gray-100">
+                    <button type="button" @click="showApplyQuarterModal = false" class="px-4 py-2 text-xs font-semibold text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">
+                        Cancel
+                    </button>
+                    <button type="submit" class="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow">
+                        ⚡ Apply Quarter Fees Now
+                    </button>
                 </div>
             </form>
         </div>

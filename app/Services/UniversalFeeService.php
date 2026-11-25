@@ -205,7 +205,7 @@ class UniversalFeeService
             'adjustment_net_amount' => 0,
             'net_payable_amount' => $netPayable,
             'paid_amount' => 0,
-            'due_date' => $structure->due_date,
+            'due_date' => $structure->effective_due_date ?? $structure->due_date,
             'status' => $netPayable === 0 ? 'waived' : 'unpaid',
         ]);
 
@@ -225,72 +225,304 @@ class UniversalFeeService
             ]);
         }
 
+        // Audit Log for fee assignment
+        \App\Models\AuditLog::log(
+            event: 'fee.assigned',
+            auditable: $ledger,
+            oldValues: null,
+            newValues: [
+                'student_id' => $student->id,
+                'student_name' => $student->full_name,
+                'invoice_number' => $ledger->invoice_number,
+                'fee_structure' => $structure->name,
+                'fee_head' => $feeHead->name,
+                'base_amount' => $baseAmount,
+                'discount_amount' => $discountAmount,
+                'tax_amount' => $taxAmount,
+                'net_payable_amount' => $netPayable,
+                'due_date' => $ledger->due_date?->format('Y-m-d'),
+            ],
+            tenantId: $tenant->id,
+            userId: $createdBy?->id ?? auth()->id()
+        );
+
         return $ledger;
+    }
+
+    /**
+     * Validate whether a fee structure can be assigned to a student.
+     * Prevents duplicate assignments, duplicate admission fees, and duplicate heads in same quarter.
+     *
+     * @return array{allowed: bool, reason: ?string, existing_invoice: ?string}
+     */
+    public function canAssignToStudent(Student $student, FeeStructure $structure): array
+    {
+        // 1. Exact same fee structure duplicate check
+        $exactExisting = StudentFeeLedger::where('student_id', $student->id)
+            ->where('fee_structure_id', $structure->id)
+            ->where('status', '!=', 'cancelled')
+            ->first();
+
+        if ($exactExisting) {
+            return [
+                'allowed' => false,
+                'reason' => "Student {$student->full_name} is already assigned fee schedule '{$structure->name}' (Invoice #{$exactExisting->invoice_number}).",
+                'existing_invoice' => $exactExisting->invoice_number,
+            ];
+        }
+
+        // 2. One-Time Admission Fee check: can only be assigned once in student lifetime
+        if ($structure->is_admission_fee) {
+            $admissionExisting = StudentFeeLedger::where('student_id', $student->id)
+                ->where('status', '!=', 'cancelled')
+                ->whereHas('feeStructure', function ($q) {
+                    $q->where('is_admission_fee', true);
+                })
+                ->first();
+
+            if ($admissionExisting) {
+                return [
+                    'allowed' => false,
+                    'reason' => "Student {$student->full_name} has already been charged a one-time admission fee (Invoice #{$admissionExisting->invoice_number}). Admission fee cannot be assigned multiple times.",
+                    'existing_invoice' => $admissionExisting->invoice_number,
+                ];
+            }
+        }
+
+        // 3. Quarter + Fee Head check: cannot assign same fee head twice in the same quarter
+        if ($structure->academic_quarter_id) {
+            $quarterExisting = StudentFeeLedger::where('student_id', $student->id)
+                ->where('fee_head_id', $structure->fee_head_id)
+                ->where('status', '!=', 'cancelled')
+                ->whereHas('feeStructure', function ($q) use ($structure) {
+                    $q->where('academic_quarter_id', $structure->academic_quarter_id);
+                })
+                ->first();
+
+            if ($quarterExisting) {
+                $quarterName = $structure->academicQuarter?->name ?? 'this quarter';
+                $headName = $structure->feeHead?->name ?? 'fee head';
+                return [
+                    'allowed' => false,
+                    'reason' => "Student {$student->full_name} already has '{$headName}' assigned for {$quarterName} (Invoice #{$quarterExisting->invoice_number}).",
+                    'existing_invoice' => $quarterExisting->invoice_number,
+                ];
+            }
+        }
+
+        return [
+            'allowed' => true,
+            'reason' => null,
+            'existing_invoice' => null,
+        ];
     }
 
     /**
      * Bulk generate invoices for an entire class
      *
-     * @return array{generated: int, skipped: int, total: int}
+     * @return array{generated: int, updated: int, skipped: int, total: int, skipped_details: array}
      */
     public function generateBulkClassInvoices(
         FeeStructure $structure,
         SchoolClass $schoolClass,
         ?DiscountPolicy $discountPolicy = null,
-        ?User $createdBy = null
+        ?User $createdBy = null,
+        bool $forceReapply = false
     ): array {
         $students = $schoolClass->students()->where('students.status', 'active')->get();
         $generatedCount = 0;
+        $updatedCount = 0;
         $skippedCount = 0;
+        $skippedDetails = [];
+        $tenant = $structure->tenant ?? app('currentTenant');
 
         foreach ($students as $student) {
-            // Avoid duplicate active invoice for same student and structure
-            $exists = StudentFeeLedger::where('student_id', $student->id)
-                ->where('fee_structure_id', $structure->id)
-                ->where('status', '!=', 'cancelled')
-                ->exists();
+            $validation = $this->canAssignToStudent($student, $structure);
 
-            if (!$exists) {
+            if ($validation['allowed']) {
                 $this->generateStudentFeeLedger($student, $structure, $discountPolicy, $createdBy);
                 $generatedCount++;
+            } elseif ($forceReapply) {
+                // Reapply mode: Check if existing ledger for this fee structure exists and can be updated
+                $existingLedger = StudentFeeLedger::where('tenant_id', $tenant->id)
+                    ->where('student_id', $student->id)
+                    ->where('fee_structure_id', $structure->id)
+                    ->where('status', '!=', 'cancelled')
+                    ->first();
+
+                if ($existingLedger && $existingLedger->paid_amount == 0) {
+                    $feeHead = $structure->feeHead()->with('taxRate')->first();
+                    $taxRate = $feeHead?->taxRate;
+                    $baseAmount = $structure->amount;
+
+                    $discountAmount = 0;
+                    if ($discountPolicy && ($discountPolicy->is_active ?? true)) {
+                        if (is_null($discountPolicy->applicable_fee_head_id) || $discountPolicy->applicable_fee_head_id === $feeHead->id) {
+                            if ($discountPolicy->discount_type === 'percentage') {
+                                $discountAmount = (int) round(($baseAmount * $discountPolicy->value) / 10000);
+                                if ($discountPolicy->max_discount_cap) {
+                                    $discountAmount = min($discountAmount, $discountPolicy->max_discount_cap);
+                                }
+                            } else {
+                                $discountAmount = min($baseAmount, (int) $discountPolicy->value);
+                            }
+                        }
+                    }
+
+                    $amountAfterDiscount = max(0, $baseAmount - $discountAmount);
+                    $taxAmount = 0;
+                    $netPayable = $amountAfterDiscount;
+
+                    if ($taxRate && ($taxRate->is_active ?? true) && $taxRate->rate_bps > 0) {
+                        if ($taxRate->is_inclusive) {
+                            $taxAmount = (int) round(($amountAfterDiscount * $taxRate->rate_bps) / (10000 + $taxRate->rate_bps));
+                            $netPayable = $amountAfterDiscount;
+                        } else {
+                            $taxAmount = (int) round(($amountAfterDiscount * $taxRate->rate_bps) / 10000);
+                            $netPayable = $amountAfterDiscount + $taxAmount;
+                        }
+                    }
+
+                    $oldValues = [
+                        'base_amount' => $existingLedger->base_amount,
+                        'discount_amount' => $existingLedger->discount_amount,
+                        'tax_amount' => $existingLedger->tax_amount,
+                        'net_payable_amount' => $existingLedger->net_payable_amount,
+                        'due_date' => $existingLedger->due_date?->format('Y-m-d'),
+                    ];
+
+                    $existingLedger->update([
+                        'base_amount' => $baseAmount,
+                        'discount_amount' => $discountAmount,
+                        'tax_amount' => $taxAmount,
+                        'net_payable_amount' => $netPayable,
+                        'due_date' => $structure->effective_due_date ?? $structure->due_date ?? $existingLedger->due_date,
+                        'status' => $netPayable === 0 ? 'waived' : 'unpaid',
+                    ]);
+
+                    \App\Models\AuditLog::log(
+                        event: 'fee.reapplied',
+                        auditable: $existingLedger,
+                        oldValues: $oldValues,
+                        newValues: [
+                            'student_id' => $student->id,
+                            'student_name' => $student->full_name,
+                            'invoice_number' => $existingLedger->invoice_number,
+                            'fee_structure' => $structure->name,
+                            'base_amount' => $baseAmount,
+                            'discount_amount' => $discountAmount,
+                            'tax_amount' => $taxAmount,
+                            'net_payable_amount' => $netPayable,
+                            'due_date' => $existingLedger->due_date?->format('Y-m-d'),
+                        ],
+                        tenantId: $tenant->id,
+                        userId: $createdBy?->id ?? auth()->id()
+                    );
+
+                    $updatedCount++;
+                } else {
+                    $skippedCount++;
+                    $skippedDetails[] = "{$student->full_name}: " . ($existingLedger ? 'Already has payments recorded, cannot overwrite' : $validation['reason']);
+                }
             } else {
                 $skippedCount++;
+                $skippedDetails[] = "{$student->full_name}: {$validation['reason']}";
             }
         }
 
         return [
             'generated' => $generatedCount,
+            'updated' => $updatedCount,
             'skipped' => $skippedCount,
             'total' => $students->count(),
+            'skipped_details' => $skippedDetails,
         ];
     }
 
     /**
      * Bulk generate invoices across all classes in the tenant
      *
-     * @return array{generated: int, skipped: int, total: int}
+     * @return array{generated: int, updated: int, skipped: int, total: int}
      */
     public function generateBulkAllClassesInvoices(
         FeeStructure $structure,
         ?DiscountPolicy $discountPolicy = null,
-        ?User $createdBy = null
+        ?User $createdBy = null,
+        bool $forceReapply = false
     ): array {
         $tenant = $structure->tenant ?? app('currentTenant');
         $classes = SchoolClass::where('tenant_id', $tenant->id)->get();
 
         $totalGenerated = 0;
+        $totalUpdated = 0;
         $totalSkipped = 0;
         $totalStudents = 0;
 
         foreach ($classes as $schoolClass) {
-            $result = $this->generateBulkClassInvoices($structure, $schoolClass, $discountPolicy, $createdBy);
+            $result = $this->generateBulkClassInvoices($structure, $schoolClass, $discountPolicy, $createdBy, $forceReapply);
             $totalGenerated += $result['generated'];
+            $totalUpdated += $result['updated'] ?? 0;
             $totalSkipped += $result['skipped'];
             $totalStudents += $result['total'];
         }
 
         return [
             'generated' => $totalGenerated,
+            'updated' => $totalUpdated,
+            'skipped' => $totalSkipped,
+            'total' => $totalStudents,
+        ];
+    }
+
+    /**
+     * Apply all fee structures belonging to a particular quarter to a target class (or all classes)
+     *
+     * @return array{structures_count: int, generated: int, updated: int, skipped: int, total: int}
+     */
+    public function applyQuarterFeesToClass(
+        string $quarterId,
+        string $schoolClassId,
+        bool $forceReapply = false,
+        ?DiscountPolicy $discountPolicy = null,
+        ?User $createdBy = null
+    ): array {
+        $tenant = app('currentTenant');
+
+        $query = FeeStructure::where('tenant_id', $tenant->id)
+            ->where('academic_quarter_id', $quarterId);
+
+        if ($schoolClassId !== 'all') {
+            $query->where(function ($q) use ($schoolClassId) {
+                $q->where('school_class_id', $schoolClassId)
+                  ->orWhereNull('school_class_id');
+            });
+        }
+
+        $structures = $query->get();
+
+        $totalGenerated = 0;
+        $totalUpdated = 0;
+        $totalSkipped = 0;
+        $totalStudents = 0;
+
+        foreach ($structures as $structure) {
+            if ($schoolClassId === 'all') {
+                $res = $this->generateBulkAllClassesInvoices($structure, $discountPolicy, $createdBy, $forceReapply);
+            } else {
+                $schoolClass = SchoolClass::where('tenant_id', $tenant->id)->findOrFail($schoolClassId);
+                $res = $this->generateBulkClassInvoices($structure, $schoolClass, $discountPolicy, $createdBy, $forceReapply);
+            }
+
+            $totalGenerated += $res['generated'];
+            $totalUpdated += $res['updated'] ?? 0;
+            $totalSkipped += $res['skipped'];
+            $totalStudents += $res['total'];
+        }
+
+        return [
+            'structures_count' => $structures->count(),
+            'generated' => $totalGenerated,
+            'updated' => $totalUpdated,
             'skipped' => $totalSkipped,
             'total' => $totalStudents,
         ];
@@ -422,14 +654,14 @@ class UniversalFeeService
         $checkDate = $asOfDate ? Carbon::parse($asOfDate) : Carbon::today();
         $appliedCount = 0;
 
-        $overdueLedgers = StudentFeeLedger::with(['feeStructure.fineRule'])
+        $overdueLedgers = StudentFeeLedger::with(['feeStructure.fineRule', 'feeStructure.academicQuarter.fineRule'])
             ->where('tenant_id', $tenant->id)
             ->whereIn('status', ['unpaid', 'partial'])
             ->where('due_date', '<', $checkDate)
             ->get();
 
         foreach ($overdueLedgers as $ledger) {
-            $fineRule = $ledger->feeStructure?->fineRule;
+            $fineRule = $ledger->feeStructure?->effective_fine_rule ?? $ledger->feeStructure?->fineRule;
             if (!$fineRule) {
                 continue;
             }

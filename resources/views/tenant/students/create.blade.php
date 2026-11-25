@@ -276,7 +276,14 @@
                                 <input type="checkbox" name="selected_fee_structures[]" value="{{ $st->id }}" checked
                                        class="rounded border-gray-300 text-blue-600 focus:ring-blue-500 w-4 h-4">
                                 <div>
-                                    <span class="font-bold text-xs text-gray-900 block">{{ $st->name }}</span>
+                                    <span class="font-bold text-xs text-gray-900 flex items-center gap-1.5">
+                                        <span>{{ $st->name }}</span>
+                                        @if($st->is_admission_fee)
+                                            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-100 text-amber-800 border border-amber-300">
+                                                One-Time Admission Fee
+                                            </span>
+                                        @endif
+                                    </span>
                                     <span class="text-[11px] text-gray-500">{{ $st->feeHead?->name }} &bull; {{ ucfirst(str_replace('_', ' ', $st->billing_cycle)) }}</span>
                                 </div>
                             </div>

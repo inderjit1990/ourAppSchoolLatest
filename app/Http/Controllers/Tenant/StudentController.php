@@ -242,8 +242,11 @@ class StudentController extends Controller
 
                 $structuresToApply = $structuresQuery->get();
                 foreach ($structuresToApply as $struct) {
-                    $feeService->generateStudentFeeLedger($student, $struct, createdBy: auth()->user());
-                    $appliedFeesCount++;
+                    $validation = $feeService->canAssignToStudent($student, $struct);
+                    if ($validation['allowed']) {
+                        $feeService->generateStudentFeeLedger($student, $struct, createdBy: auth()->user());
+                        $appliedFeesCount++;
+                    }
                 }
             }
 

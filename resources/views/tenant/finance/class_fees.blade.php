@@ -9,12 +9,34 @@
     assignStudentId: '',
     assignStudentName: '',
     assignStructureId: '{{ $feeStructures->first()?->id ?? '' }}',
+    assignedMap: {{ json_encode($assignedMap ?? []) }},
+    isAssigned(studentId, structureId) {
+        if (!studentId || !structureId) return false;
+        return (this.assignedMap[studentId] || []).includes(structureId);
+    },
     modalStudentName: '',
     modalStudentId: '',
     modalLedgerId: '',
     modalFeeHead: '',
     modalNetPayable: '',
     actionUrl: '',
+    showEditActualModal: false,
+    editActualLedgerId: '',
+    editActualStudentName: '',
+    editActualHeadName: '',
+    editActualAmountDecimal: '',
+    editActualNetPayable: '',
+    editActualActionUrl: '',
+    showFeeLogsModal: false,
+    openEditActual(ledgerId, studentName, headName, baseDecimal, netPayable) {
+        this.editActualLedgerId = ledgerId;
+        this.editActualStudentName = studentName;
+        this.editActualHeadName = headName;
+        this.editActualAmountDecimal = baseDecimal;
+        this.editActualNetPayable = netPayable;
+        this.editActualActionUrl = '{{ url('/finance/ledgers') }}/' + ledgerId + '/update-actual';
+        this.showEditActualModal = true;
+    },
     openAdjust(ledgerId, studentId, studentName, headName, netPayableFormatted) {
         this.modalStudentName = studentName;
         this.modalStudentId = studentId;
@@ -39,6 +61,9 @@
             </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+            <button type="button" @click="showFeeLogsModal = true" class="px-3.5 py-2 text-xs font-bold text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 rounded-xl shadow-sm transition inline-flex items-center gap-1.5">
+                <span>📜 Fee Activity Logs</span>
+            </button>
             <button type="button" @click="openAssign('', '')" class="px-3.5 py-2 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 rounded-xl shadow-sm transition">
                 👤 + Assign Fee to Student
             </button>
@@ -301,6 +326,7 @@
                                                 <th class="px-4 py-2.5">Due Date</th>
                                                 <th class="px-4 py-2.5 text-right">Base Amount</th>
                                                 <th class="px-4 py-2.5 text-right">Discount</th>
+                                                <th class="px-4 py-2.5 text-right">Late Fine</th>
                                                 <th class="px-4 py-2.5 text-right">Net Payable</th>
                                                 <th class="px-4 py-2.5 text-right">Paid</th>
                                                 <th class="px-4 py-2.5 text-right">Due Balance</th>
@@ -311,13 +337,21 @@
                                         <tbody class="divide-y divide-gray-100">
                                             @foreach($quarter['ledgers'] as $ledger)
                                                 @php
-                                                    $itemBalanceDue = max(0, $ledger->net_payable_amount - $ledger->paid_amount);
+                                                    $accruedFine = $ledger->calculateAccruedFine();
+                                                    $unappliedFine = $ledger->unappliedAccruedFine();
+                                                    $totalFineDisplay = $ledger->fine_amount + $unappliedFine;
+                                                    $itemBalanceDue = $ledger->totalDueWithAccruedFine();
                                                 @endphp
                                                 <tr class="hover:bg-gray-50/80 transition">
                                                     <!-- Fee Head / Schedule -->
                                                     <td class="px-4 py-2.5">
-                                                        <div class="font-bold text-gray-900">
-                                                            {{ $ledger->feeStructure?->name ?? $ledger->feeHead?->name }}
+                                                        <div class="font-bold text-gray-900 flex items-center gap-1.5">
+                                                            <span>{{ $ledger->feeStructure?->name ?? $ledger->feeHead?->name }}</span>
+                                                            @if($ledger->feeStructure?->is_admission_fee)
+                                                                <span class="px-1.5 py-0.2 rounded text-[10px] font-bold uppercase bg-amber-100 text-amber-800 border border-amber-300">
+                                                                    Admission Fee
+                                                                </span>
+                                                            @endif
                                                         </div>
                                                         <div class="text-[11px] text-gray-400 font-mono">
                                                             {{ $ledger->feeHead?->code }} • {{ $ledger->feeHead?->name }}
@@ -342,6 +376,18 @@
                                                         {{ $ledger->discount_amount > 0 ? '-' . \App\Support\MoneyFormatter::format($ledger->discount_amount, $tenant) : '—' }}
                                                     </td>
 
+                                                    <!-- Late Fine (Dynamic Quarter Late Fine) -->
+                                                    <td class="px-4 py-2.5 text-right font-mono text-amber-700 whitespace-nowrap">
+                                                        @if($totalFineDisplay > 0)
+                                                            <span class="font-bold">+{{ \App\Support\MoneyFormatter::format($totalFineDisplay, $tenant) }}</span>
+                                                            @if($unappliedFine > 0)
+                                                                <span class="text-[10px] text-amber-600 block font-sans font-semibold">({{ $ledger->accruedFineDetails()['days_late'] }}d late)</span>
+                                                            @endif
+                                                        @else
+                                                            <span class="text-gray-400">—</span>
+                                                        @endif
+                                                    </td>
+
                                                     <!-- Net Payable -->
                                                     <td class="px-4 py-2.5 text-right font-mono font-bold text-gray-900">
                                                         {{ \App\Support\MoneyFormatter::format($ledger->net_payable_amount, $tenant) }}
@@ -359,9 +405,9 @@
 
                                                     <!-- Status Badge -->
                                                     <td class="px-4 py-2.5 text-center whitespace-nowrap">
-                                                        @if ($ledger->status === 'paid')
+                                                        @if ($ledger->status === 'paid' && $itemBalanceDue == 0)
                                                             <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-green-100 text-green-700">Paid</span>
-                                                        @elseif ($ledger->status === 'partial')
+                                                        @elseif ($itemBalanceDue > 0 && $ledger->paid_amount > 0)
                                                             <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-yellow-100 text-yellow-800">Partial</span>
                                                         @elseif ($ledger->status === 'waived')
                                                             <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-purple-100 text-purple-700">Waived</span>
@@ -370,13 +416,19 @@
                                                         @endif
                                                     </td>
 
-                                                    <!-- Action: Edit / Adjust Fee Button -->
+                                                    <!-- Action: Edit Actual Fee / Adjust Fee Button -->
                                                     <td class="px-4 py-2.5 text-right whitespace-nowrap space-x-1">
                                                         <button type="button"
+                                                                @click="openEditActual('{{ $ledger->id }}', '{{ addslashes($student->full_name) }}', '{{ addslashes($ledger->feeHead?->name ?? 'Fee') }}', '{{ number_format($ledger->base_amount / (10 ** $tenant->currencyMinorUnits()), 2, '.', '') }}', '{{ \App\Support\MoneyFormatter::format($ledger->net_payable_amount, $tenant) }}')"
+                                                                class="px-2 py-1 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg border border-blue-200 transition inline-flex items-center gap-1"
+                                                                title="Directly edit student actual base fee">
+                                                            ✏️ Actual Fee
+                                                        </button>
+                                                        <button type="button"
                                                                 @click="openAdjust('{{ $ledger->id }}', '{{ $student->id }}', '{{ addslashes($student->full_name) }}', '{{ addslashes($ledger->feeHead?->name ?? 'Fee') }}', '{{ \App\Support\MoneyFormatter::format($ledger->net_payable_amount, $tenant) }}')"
-                                                                class="px-2.5 py-1 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg border border-indigo-200 transition inline-flex items-center gap-1"
-                                                                title="Adjust / Change fee amount for this student">
-                                                            ✏️ Edit Fee
+                                                                class="px-2 py-1 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg border border-indigo-200 transition inline-flex items-center gap-1"
+                                                                title="Adjust / Concession / Credit Note">
+                                                            ⚖️ Adjust
                                                         </button>
                                                         <a href="{{ route('tenant.students.fees.ledgers.invoice', [$student->id, $ledger->id]) }}"
                                                            target="_blank"
@@ -402,6 +454,7 @@
                                                 <td class="px-4 py-3 text-right font-mono font-bold text-indigo-700">
                                                     {{ $quarter['total_discount'] > 0 ? '-' . \App\Support\MoneyFormatter::format($quarter['total_discount'], $tenant) : '—' }}
                                                 </td>
+                                                <td class="px-4 py-3 text-right font-mono font-bold text-amber-700">—</td>
                                                 <td class="px-4 py-3 text-right font-mono font-extrabold text-blue-900">
                                                     {{ \App\Support\MoneyFormatter::format($quarter['total_net'], $tenant) }}
                                                 </td>
@@ -547,6 +600,16 @@
                 <button type="button" @click="showAssignModal = false" class="text-gray-400 hover:text-gray-600 font-bold text-lg">&times;</button>
             </div>
 
+            <!-- Real-time Duplicate Warning Alert -->
+            <div x-show="isAssigned(assignStudentId, assignStructureId)" class="p-3 bg-red-50 border border-red-200 rounded-xl mb-4 text-xs text-red-800 space-y-1">
+                <div class="font-bold flex items-center gap-1.5">
+                    <span>⚠️ Already Assigned</span>
+                </div>
+                <p class="text-[11px] text-red-700">
+                    This fee schedule is already assigned to the selected student. Re-assigning duplicate fee schedules is prevented.
+                </p>
+            </div>
+
             <form action="{{ route('tenant.finance.assign-student-fee') }}" method="POST" class="space-y-4">
                 @csrf
                 <div>
@@ -565,8 +628,9 @@
                     <label class="block text-xs font-semibold text-gray-700">Select Fee Schedule *</label>
                     <select name="fee_structure_id" x-model="assignStructureId" required class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs outline-none bg-white font-medium">
                         @foreach($feeStructures as $st)
-                            <option value="{{ $st->id }}">
-                                {{ $st->name }} ({{ \App\Support\MoneyFormatter::format($st->amount, $tenant) }}) — {{ $st->feeHead?->name }}
+                            <option value="{{ $st->id }}" :class="isAssigned(assignStudentId, '{{ $st->id }}') ? 'text-gray-400 bg-gray-50' : 'text-gray-900'">
+                                {{ $st->name }} ({{ \App\Support\MoneyFormatter::format($st->amount, $tenant) }})
+                                @if($st->is_admission_fee) — [Admission Fee] @endif
                             </option>
                         @endforeach
                     </select>
@@ -592,11 +656,151 @@
                     <button type="button" @click="showAssignModal = false" class="px-4 py-2 text-xs font-semibold text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">
                         Cancel
                     </button>
-                    <button type="submit" class="px-4 py-2 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 rounded-lg shadow">
+                    <button type="submit"
+                            :disabled="isAssigned(assignStudentId, assignStructureId)"
+                            :class="isAssigned(assignStudentId, assignStructureId) ? 'opacity-50 cursor-not-allowed bg-gray-400' : 'bg-purple-600 hover:bg-purple-700'"
+                            class="px-4 py-2 text-xs font-bold text-white rounded-lg shadow transition">
                         Assign Fee Schedule
                     </button>
                 </div>
             </form>
+        </div>
+    </div>
+
+    <!-- Modal: Edit Student Actual Base Fee -->
+    <div x-show="showEditActualModal" x-cloak class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl" @click.away="showEditActualModal = false">
+            <div class="flex items-center justify-between mb-3 border-b border-gray-100 pb-3">
+                <div>
+                    <h3 class="text-base font-bold text-gray-900">✏️ Edit Student Actual Base Fee</h3>
+                    <p class="text-xs text-gray-500">
+                        Student: <span class="font-bold text-gray-800" x-text="editActualStudentName"></span>
+                    </p>
+                </div>
+                <button type="button" @click="showEditActualModal = false" class="text-gray-400 hover:text-gray-600 text-lg font-bold">&times;</button>
+            </div>
+
+            <div class="bg-blue-50/70 border border-blue-200 p-3.5 rounded-xl mb-4 text-xs space-y-1">
+                <div class="flex justify-between">
+                    <span class="text-blue-600 font-semibold">Fee Head:</span>
+                    <strong class="text-blue-900" x-text="editActualHeadName"></strong>
+                </div>
+                <div class="flex justify-between">
+                    <span class="text-blue-600 font-semibold">Current Net Payable:</span>
+                    <strong class="text-blue-900 font-mono" x-text="editActualNetPayable"></strong>
+                </div>
+            </div>
+
+            <form :action="editActualActionUrl" method="POST" class="space-y-4">
+                @csrf
+                <div>
+                    <label class="block text-xs font-semibold text-gray-700">New Actual Base Fee ({{ $tenant->currencySymbol() }}) *</label>
+                    <input type="number" step="0.01" min="0" name="base_amount_decimal" x-model="editActualAmountDecimal" required
+                           class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs font-mono font-bold outline-none">
+                    <p class="text-[11px] text-gray-400 mt-1">Updates the student's base curriculum fee and recalculates tax, discount, and net payable.</p>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-semibold text-gray-700">Audit Reason / Justification *</label>
+                    <textarea name="reason" rows="2" required placeholder="e.g. Management revision, special fee restructuring"
+                              class="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-xs outline-none"></textarea>
+                </div>
+
+                <div class="flex justify-end gap-2 pt-2 border-t border-gray-100">
+                    <button type="button" @click="showEditActualModal = false" class="px-4 py-2 text-xs font-semibold text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">
+                        Cancel
+                    </button>
+                    <button type="submit" class="px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow">
+                        Save Actual Fee
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal: Fee Activity & Audit Logs -->
+    <div x-show="showFeeLogsModal" x-cloak class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl max-w-4xl w-full p-6 shadow-xl max-h-[85vh] flex flex-col" @click.away="showFeeLogsModal = false">
+            <div class="flex items-center justify-between mb-4 border-b border-gray-100 pb-3">
+                <div>
+                    <h3 class="text-base font-bold text-gray-900">📜 Fee Activity &amp; Audit Logs</h3>
+                    <p class="text-xs text-gray-500">Comprehensive history of fee assignments, actual updates, concessions, and payments.</p>
+                </div>
+                <button type="button" @click="showFeeLogsModal = false" class="text-gray-400 hover:text-gray-600 text-lg font-bold">&times;</button>
+            </div>
+
+            <div class="overflow-y-auto flex-1 border border-gray-200 rounded-xl">
+                <table class="w-full text-left text-xs text-gray-600">
+                    <thead class="bg-gray-50 uppercase font-bold text-gray-500 border-b border-gray-200 text-[11px] sticky top-0">
+                        <tr>
+                            <th class="px-4 py-2.5">Date &amp; Time</th>
+                            <th class="px-4 py-2.5">Event</th>
+                            <th class="px-4 py-2.5">Details</th>
+                            <th class="px-4 py-2.5">Actor</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-gray-100">
+                        @forelse($feeLogs ?? [] as $log)
+                            <tr class="hover:bg-gray-50">
+                                <td class="px-4 py-2.5 font-mono text-gray-700 whitespace-nowrap">
+                                    {{ $log->created_at->format('M d, Y H:i') }}
+                                </td>
+                                <td class="px-4 py-2.5 whitespace-nowrap">
+                                    @php
+                                        $badgeClass = match($log->event) {
+                                            'fee.assigned' => 'bg-purple-100 text-purple-800',
+                                            'fee.reapplied' => 'bg-indigo-100 text-indigo-800',
+                                            'fee.actual_amount_updated' => 'bg-blue-100 text-blue-800',
+                                            'fee.adjustment_applied' => 'bg-amber-100 text-amber-800',
+                                            'fee.payment_collected' => 'bg-green-100 text-green-800',
+                                            'payment.voided' => 'bg-red-100 text-red-800',
+                                            default => 'bg-gray-100 text-gray-700',
+                                        };
+                                    @endphp
+                                    <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase {{ $badgeClass }}">
+                                        {{ str_replace(['fee.', 'payment.'], '', $log->event) }}
+                                    </span>
+                                </td>
+                                <td class="px-4 py-2.5 font-mono text-xs text-gray-800">
+                                    @if(!empty($log->new_values['student_name']))
+                                        <span class="font-bold text-gray-900 font-sans">{{ $log->new_values['student_name'] }}:</span>
+                                    @endif
+                                    @if(!empty($log->new_values['invoice_number']))
+                                        <span>Inv #{{ $log->new_values['invoice_number'] }} &bull;</span>
+                                    @endif
+                                    @if(!empty($log->new_values['fee_structure']))
+                                        <span>{{ $log->new_values['fee_structure'] }} &bull;</span>
+                                    @endif
+                                    @if(isset($log->new_values['base_amount']))
+                                        <span>Base: {{ \App\Support\MoneyFormatter::format($log->new_values['base_amount'], $tenant) }}</span>
+                                    @endif
+                                    @if(isset($log->new_values['amount']))
+                                        <span>Amount: {{ \App\Support\MoneyFormatter::format($log->new_values['amount'], $tenant) }}</span>
+                                    @endif
+                                    @if(!empty($log->new_values['reason']))
+                                        <span class="text-gray-500 font-sans block text-[11px]">Reason: {{ $log->new_values['reason'] }}</span>
+                                    @endif
+                                </td>
+                                <td class="px-4 py-2.5 text-gray-700 whitespace-nowrap">
+                                    {{ $log->user?->name ?? 'System' }}
+                                </td>
+                            </tr>
+                        @empty
+                            <tr>
+                                <td colspan="4" class="px-4 py-8 text-center text-gray-400">
+                                    No fee logs recorded yet.
+                                </td>
+                            </tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="flex justify-end pt-3 border-t border-gray-100 mt-3">
+                <button type="button" @click="showFeeLogsModal = false" class="px-4 py-2 text-xs font-semibold text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">
+                    Close Logs
+                </button>
+            </div>
         </div>
     </div>
 </div>

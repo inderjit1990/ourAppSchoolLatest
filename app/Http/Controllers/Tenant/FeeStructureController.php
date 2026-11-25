@@ -35,13 +35,67 @@ class FeeStructureController extends Controller
         $feeHeads = FeeHead::with('taxRate')->where('tenant_id', $tenant->id)->get();
         $fineRules = FineRule::where('tenant_id', $tenant->id)->get();
         $discountPolicies = DiscountPolicy::where('tenant_id', $tenant->id)->where('is_active', true)->get();
-        $quarters = AcademicQuarter::with('academicYear')->where('tenant_id', $tenant->id)->orderBy('start_date')->get();
+        $quarters = AcademicQuarter::with(['academicYear', 'fineRule'])->where('tenant_id', $tenant->id)->orderBy('start_date')->get();
         $students = Student::with(['currentEnrollment.schoolClass'])->where('tenant_id', $tenant->id)->where('status', 'active')->orderBy('first_name')->get();
 
-        $structures = FeeStructure::with(['academicYear', 'academicQuarter', 'schoolClass', 'feeHead', 'fineRule'])
+        $assignedMap = StudentFeeLedger::where('tenant_id', $tenant->id)
+            ->where('status', '!=', 'cancelled')
+            ->whereNotNull('fee_structure_id')
+            ->get(['student_id', 'fee_structure_id'])
+            ->groupBy('student_id')
+            ->map(fn ($ledgers) => $ledgers->pluck('fee_structure_id')->unique()->values()->all());
+
+        $structures = FeeStructure::with(['academicYear', 'academicQuarter.fineRule', 'schoolClass', 'feeHead', 'fineRule'])
             ->where('tenant_id', $tenant->id)
             ->latest('due_date')
             ->get();
+
+        // Group Fee Structures by Class and Quarter for section-wise management
+        $groupedStructures = [];
+
+        // Pre-seed "All Classes" section
+        $groupedStructures['all'] = [
+            'class_id' => 'all',
+            'class_name' => 'All Classes (Campus-Wide)',
+            'quarters' => [],
+        ];
+
+        foreach ($classes as $c) {
+            $groupedStructures[$c->id] = [
+                'class_id' => $c->id,
+                'class_name' => $c->name,
+                'quarters' => [],
+            ];
+        }
+
+        foreach ($structures as $st) {
+            $cKey = $st->school_class_id ?? 'all';
+            if (!isset($groupedStructures[$cKey])) {
+                $groupedStructures[$cKey] = [
+                    'class_id' => $cKey,
+                    'class_name' => $st->schoolClass?->name ?? 'Class ' . $cKey,
+                    'quarters' => [],
+                ];
+            }
+
+            $qKey = $st->academic_quarter_id ? $st->academic_quarter_id : ($st->is_admission_fee ? 'admission' : 'other');
+            $qName = $st->academicQuarter?->name ?? ($st->is_admission_fee ? '🎓 One-Time Admission Fees' : 'Annual & General Fee Schedules');
+
+            if (!isset($groupedStructures[$cKey]['quarters'][$qKey])) {
+                $groupedStructures[$cKey]['quarters'][$qKey] = [
+                    'quarter_id' => $st->academic_quarter_id,
+                    'quarter_name' => $qName,
+                    'quarter_code' => $st->academicQuarter?->code,
+                    'due_date' => $st->academicQuarter?->due_date,
+                    'fine_rule' => $st->academicQuarter?->fineRule,
+                    'structures' => collect(),
+                    'total_amount' => 0,
+                ];
+            }
+
+            $groupedStructures[$cKey]['quarters'][$qKey]['structures']->push($st);
+            $groupedStructures[$cKey]['quarters'][$qKey]['total_amount'] += $st->amount;
+        }
 
         return view('tenant.finance.structures', compact(
             'tenant',
@@ -54,7 +108,9 @@ class FeeStructureController extends Controller
             'discountPolicies',
             'quarters',
             'students',
-            'structures'
+            'assignedMap',
+            'structures',
+            'groupedStructures'
         ));
     }
 
@@ -129,11 +185,37 @@ class FeeStructureController extends Controller
             'fee_head_id' => ['required', 'exists:fee_heads,id'],
             'fine_rule_id' => ['nullable', 'exists:fine_rules,id'],
             'name' => ['required', 'string', 'max:255'],
-            'billing_cycle' => ['required', 'in:one_time,monthly,quarterly,termly,annual'],
+            'billing_cycle' => ['nullable', 'in:one_time,monthly,quarterly,termly,annual'],
             'amount_decimal' => ['required', 'numeric', 'min:0'],
-            'due_date' => ['required', 'date'],
+            'due_date' => ['nullable', 'date'],
             'is_optional' => ['nullable', 'boolean'],
+            'is_admission_fee' => ['nullable', 'boolean'],
         ]);
+
+        $isAdmission = $request->boolean('is_admission_fee');
+        $quarter = !empty($validated['academic_quarter_id'])
+            ? AcademicQuarter::where('tenant_id', $tenant->id)->find($validated['academic_quarter_id'])
+            : null;
+
+        if ($quarter) {
+            $billingCycle = 'quarterly';
+            $dueDate = !empty($validated['due_date']) ? $validated['due_date'] : ($quarter->due_date?->format('Y-m-d') ?? $quarter->end_date?->format('Y-m-d'));
+            $fineRuleId = !empty($validated['fine_rule_id']) ? $validated['fine_rule_id'] : $quarter->fine_rule_id;
+        } elseif ($isAdmission) {
+            $billingCycle = 'one_time';
+            $dueDate = !empty($validated['due_date']) ? $validated['due_date'] : date('Y-m-d');
+            $fineRuleId = $validated['fine_rule_id'] ?? null;
+        } else {
+            if (empty($validated['billing_cycle'])) {
+                throw ValidationException::withMessages(['billing_cycle' => 'Billing cycle is required when no quarter is selected.']);
+            }
+            if (empty($validated['due_date'])) {
+                throw ValidationException::withMessages(['due_date' => 'Due date is required when no quarter is selected.']);
+            }
+            $billingCycle = $validated['billing_cycle'];
+            $dueDate = $validated['due_date'];
+            $fineRuleId = $validated['fine_rule_id'] ?? null;
+        }
 
         $minorUnits = $tenant->currencyMinorUnits();
         $amountMinor = MoneyFormatter::toMinor($validated['amount_decimal'], $minorUnits);
@@ -144,12 +226,13 @@ class FeeStructureController extends Controller
             'academic_quarter_id' => $validated['academic_quarter_id'] ?? null,
             'school_class_id' => $validated['school_class_id'] ?? null,
             'fee_head_id' => $validated['fee_head_id'],
-            'fine_rule_id' => $validated['fine_rule_id'] ?? null,
+            'fine_rule_id' => $fineRuleId,
             'name' => $validated['name'],
-            'billing_cycle' => $validated['billing_cycle'],
+            'billing_cycle' => $billingCycle,
             'amount' => $amountMinor,
-            'due_date' => $validated['due_date'],
+            'due_date' => $dueDate,
             'is_optional' => $request->boolean('is_optional'),
+            'is_admission_fee' => $isAdmission,
         ]);
 
         return back()->with('status', "Fee structure {$validated['name']} created successfully.");
@@ -169,11 +252,37 @@ class FeeStructureController extends Controller
             'fee_head_id' => ['required', 'exists:fee_heads,id'],
             'fine_rule_id' => ['nullable', 'exists:fine_rules,id'],
             'name' => ['required', 'string', 'max:255'],
-            'billing_cycle' => ['required', 'in:one_time,monthly,quarterly,termly,annual'],
+            'billing_cycle' => ['nullable', 'in:one_time,monthly,quarterly,termly,annual'],
             'amount_decimal' => ['required', 'numeric', 'min:0'],
-            'due_date' => ['required', 'date'],
+            'due_date' => ['nullable', 'date'],
             'is_optional' => ['nullable', 'boolean'],
+            'is_admission_fee' => ['nullable', 'boolean'],
         ]);
+
+        $isAdmission = $request->boolean('is_admission_fee');
+        $quarter = !empty($validated['academic_quarter_id'])
+            ? AcademicQuarter::where('tenant_id', $tenant->id)->find($validated['academic_quarter_id'])
+            : null;
+
+        if ($quarter) {
+            $billingCycle = 'quarterly';
+            $dueDate = !empty($validated['due_date']) ? $validated['due_date'] : ($quarter->due_date?->format('Y-m-d') ?? $quarter->end_date?->format('Y-m-d'));
+            $fineRuleId = !empty($validated['fine_rule_id']) ? $validated['fine_rule_id'] : $quarter->fine_rule_id;
+        } elseif ($isAdmission) {
+            $billingCycle = 'one_time';
+            $dueDate = !empty($validated['due_date']) ? $validated['due_date'] : date('Y-m-d');
+            $fineRuleId = $validated['fine_rule_id'] ?? null;
+        } else {
+            if (empty($validated['billing_cycle'])) {
+                throw ValidationException::withMessages(['billing_cycle' => 'Billing cycle is required when no quarter is selected.']);
+            }
+            if (empty($validated['due_date'])) {
+                throw ValidationException::withMessages(['due_date' => 'Due date is required when no quarter is selected.']);
+            }
+            $billingCycle = $validated['billing_cycle'];
+            $dueDate = $validated['due_date'];
+            $fineRuleId = $validated['fine_rule_id'] ?? null;
+        }
 
         $minorUnits = $tenant->currencyMinorUnits();
         $amountMinor = MoneyFormatter::toMinor($validated['amount_decimal'], $minorUnits);
@@ -183,12 +292,13 @@ class FeeStructureController extends Controller
             'academic_quarter_id' => $validated['academic_quarter_id'] ?? null,
             'school_class_id' => $validated['school_class_id'] ?? null,
             'fee_head_id' => $validated['fee_head_id'],
-            'fine_rule_id' => $validated['fine_rule_id'] ?? null,
+            'fine_rule_id' => $fineRuleId,
             'name' => $validated['name'],
-            'billing_cycle' => $validated['billing_cycle'],
+            'billing_cycle' => $billingCycle,
             'amount' => $amountMinor,
-            'due_date' => $validated['due_date'],
+            'due_date' => $dueDate,
             'is_optional' => $request->boolean('is_optional'),
+            'is_admission_fee' => $isAdmission,
         ]);
 
         return back()->with('status', "Fee structure {$feeStructure->name} updated successfully.");
@@ -205,6 +315,7 @@ class FeeStructureController extends Controller
             'start_date' => ['required', 'date'],
             'end_date' => ['required', 'date', 'after_or_equal:start_date'],
             'due_date' => ['nullable', 'date'],
+            'fine_rule_id' => ['nullable', 'exists:fine_rules,id'],
             'is_active' => ['nullable', 'boolean'],
         ]);
 
@@ -216,6 +327,7 @@ class FeeStructureController extends Controller
             'start_date' => $validated['start_date'],
             'end_date' => $validated['end_date'],
             'due_date' => $validated['due_date'] ?? null,
+            'fine_rule_id' => $validated['fine_rule_id'] ?? null,
             'is_active' => $request->boolean('is_active', true),
         ]);
 
@@ -236,6 +348,7 @@ class FeeStructureController extends Controller
             'start_date' => ['required', 'date'],
             'end_date' => ['required', 'date', 'after_or_equal:start_date'],
             'due_date' => ['nullable', 'date'],
+            'fine_rule_id' => ['nullable', 'exists:fine_rules,id'],
             'is_active' => ['nullable', 'boolean'],
         ]);
 
@@ -246,6 +359,7 @@ class FeeStructureController extends Controller
             'start_date' => $validated['start_date'],
             'end_date' => $validated['end_date'],
             'due_date' => $validated['due_date'] ?? null,
+            'fine_rule_id' => $validated['fine_rule_id'] ?? null,
             'is_active' => $request->boolean('is_active', true),
         ]);
 
@@ -337,18 +451,21 @@ class FeeStructureController extends Controller
             'fee_structure_id' => ['required', 'exists:fee_structures,id'],
             'school_class_id' => ['required', 'string'],
             'discount_policy_id' => ['nullable', 'exists:discount_policies,id'],
+            'force_reapply' => ['nullable', 'boolean'],
         ]);
 
         $structure = FeeStructure::where('tenant_id', $tenant->id)->findOrFail($validated['fee_structure_id']);
         $discountPolicy = !empty($validated['discount_policy_id'])
             ? DiscountPolicy::where('tenant_id', $tenant->id)->find($validated['discount_policy_id'])
             : null;
+        $forceReapply = $request->boolean('force_reapply');
 
         if ($validated['school_class_id'] === 'all') {
             $result = $feeService->generateBulkAllClassesInvoices(
                 structure: $structure,
                 discountPolicy: $discountPolicy,
-                createdBy: auth()->user()
+                createdBy: auth()->user(),
+                forceReapply: $forceReapply
             );
             $targetLabel = "all classes";
         } else {
@@ -357,14 +474,77 @@ class FeeStructureController extends Controller
                 structure: $structure,
                 schoolClass: $schoolClass,
                 discountPolicy: $discountPolicy,
-                createdBy: auth()->user()
+                createdBy: auth()->user(),
+                forceReapply: $forceReapply
             );
             $targetLabel = $schoolClass->name;
         }
 
-        $msg = "Assigned fee '{$structure->name}' to {$targetLabel}: {$result['generated']} new invoice(s) created.";
+        $generated = $result['generated'];
+        $updated = $result['updated'] ?? 0;
+        $skipped = $result['skipped'];
+
+        if ($generated === 0 && $updated === 0 && $skipped > 0) {
+            $msg = "Validation Notice: All {$result['total']} active student(s) in {$targetLabel} already have '{$structure->name}' assigned. No duplicate invoices were created.";
+        } else {
+            $msg = "Processed '{$structure->name}' for {$targetLabel}: {$generated} new invoice(s) generated";
+            if ($updated > 0) {
+                $msg .= ", {$updated} existing invoice(s) re-applied/updated";
+            }
+            if ($skipped > 0) {
+                $msg .= " ({$skipped} student(s) skipped).";
+            } else {
+                $msg .= ".";
+            }
+        }
+
+        return back()->with('status', $msg);
+    }
+
+    /**
+     * One-button action to apply all fee structures for a specific quarter to a class (or all classes)
+     */
+    public function applyQuarterFees(Request $request, UniversalFeeService $feeService): RedirectResponse
+    {
+        $tenant = app('currentTenant');
+
+        $validated = $request->validate([
+            'academic_quarter_id' => ['required', 'exists:academic_quarters,id'],
+            'school_class_id' => ['required', 'string'],
+            'discount_policy_id' => ['nullable', 'exists:discount_policies,id'],
+            'force_reapply' => ['nullable', 'boolean'],
+        ]);
+
+        $quarter = AcademicQuarter::where('tenant_id', $tenant->id)->findOrFail($validated['academic_quarter_id']);
+        $discountPolicy = !empty($validated['discount_policy_id'])
+            ? DiscountPolicy::where('tenant_id', $tenant->id)->find($validated['discount_policy_id'])
+            : null;
+        $forceReapply = $request->boolean('force_reapply');
+
+        $targetLabel = $validated['school_class_id'] === 'all'
+            ? 'All Classes'
+            : (SchoolClass::where('tenant_id', $tenant->id)->find($validated['school_class_id'])?->name ?? 'Selected Class');
+
+        $result = $feeService->applyQuarterFeesToClass(
+            quarterId: $quarter->id,
+            schoolClassId: $validated['school_class_id'],
+            forceReapply: $forceReapply,
+            discountPolicy: $discountPolicy,
+            createdBy: auth()->user()
+        );
+
+        if ($result['structures_count'] === 0) {
+            return back()->with('error', "No fee schedules found linked to quarter '{$quarter->name}' for {$targetLabel}.");
+        }
+
+        $msg = "Applied {$result['structures_count']} fee schedule(s) for '{$quarter->name}' to {$targetLabel}: {$result['generated']} invoice(s) generated";
+        if (($result['updated'] ?? 0) > 0) {
+            $msg .= ", {$result['updated']} invoice(s) re-applied/updated";
+        }
         if ($result['skipped'] > 0) {
-            $msg .= " ({$result['skipped']} student(s) already had this fee schedule and were skipped).";
+            $msg .= ", {$result['skipped']} student(s) skipped (already assigned/paid).";
+        } else {
+            $msg .= ".";
         }
 
         return back()->with('status', $msg);
@@ -507,6 +687,23 @@ class FeeStructureController extends Controller
             ->orderBy('first_name')
             ->get();
 
+        $assignedMap = StudentFeeLedger::where('tenant_id', $tenant->id)
+            ->where('status', '!=', 'cancelled')
+            ->whereNotNull('fee_structure_id')
+            ->get(['student_id', 'fee_structure_id'])
+            ->groupBy('student_id')
+            ->map(fn ($ledgers) => $ledgers->pluck('fee_structure_id')->unique()->values()->all());
+
+        $feeLogs = \App\Models\AuditLog::with('user')
+            ->where('tenant_id', $tenant->id)
+            ->where(function ($q) {
+                $q->where('event', 'like', 'fee.%')
+                  ->orWhere('event', 'like', 'payment.%');
+            })
+            ->latest('created_at')
+            ->take(50)
+            ->get();
+
         return view('tenant.finance.class_fees', compact(
             'tenant',
             'classes',
@@ -514,6 +711,8 @@ class FeeStructureController extends Controller
             'discountPolicies',
             'students',
             'allStudents',
+            'assignedMap',
+            'feeLogs',
             'totalBilled',
             'totalDiscount',
             'totalNetPayable',

@@ -18,6 +18,7 @@ class AcademicQuarter extends Model
     protected $fillable = [
         'tenant_id',
         'academic_year_id',
+        'fine_rule_id',
         'name',
         'code',
         'start_date',
@@ -32,6 +33,11 @@ class AcademicQuarter extends Model
         'due_date' => 'date',
         'is_active' => 'boolean',
     ];
+
+    public function fineRule(): BelongsTo
+    {
+        return $this->belongsTo(FineRule::class);
+    }
 
     public function academicYear(): BelongsTo
     {

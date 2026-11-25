@@ -174,7 +174,9 @@ Route::middleware(['ensure.tenant'])->group(function () {
                 Route::post('/finance/fee-structures', [FeeStructureController::class, 'storeFeeStructure'])->name('tenant.finance.fee-structures.store');
                 Route::put('/finance/fee-structures/{feeStructure}', [FeeStructureController::class, 'updateFeeStructure'])->name('tenant.finance.fee-structures.update');
                 Route::post('/finance/bulk-invoices', [FeeStructureController::class, 'generateBulkInvoices'])->name('tenant.finance.bulk-invoices');
+                Route::post('/finance/apply-quarter-fees', [FeeStructureController::class, 'applyQuarterFees'])->name('tenant.finance.apply-quarter-fees');
                 Route::get('/finance/class-fees', [FeeStructureController::class, 'classFees'])->name('tenant.finance.class-fees');
+                Route::post('/finance/ledgers/{ledger}/update-actual', [FeeCollectionController::class, 'updateActualFee'])->name('tenant.finance.ledgers.update-actual');
 
                 // Academic Quarters Management
                 Route::post('/finance/quarters', [FeeStructureController::class, 'storeQuarter'])->name('tenant.finance.quarters.store');
@@ -189,6 +191,7 @@ Route::middleware(['ensure.tenant'])->group(function () {
                 Route::get('/students/{student}/fees', [FeeCollectionController::class, 'index'])->name('tenant.students.fees.index');
                 Route::post('/students/{student}/fees/collect', [FeeCollectionController::class, 'collect'])->name('tenant.students.fees.collect');
                 Route::post('/students/{student}/fees/{ledger}/adjust', [FeeCollectionController::class, 'adjust'])->name('tenant.students.fees.adjust');
+                Route::post('/students/{student}/fees/{ledger}/update-actual', [FeeCollectionController::class, 'updateActualFee'])->name('tenant.students.fees.update-actual');
                 Route::post('/students/{student}/fees/payments/{payment}/void', [FeeCollectionController::class, 'voidPayment'])->name('tenant.students.fees.payments.void');
             });
 

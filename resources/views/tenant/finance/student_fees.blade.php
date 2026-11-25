@@ -4,15 +4,21 @@
 
 @section('content')
 @php
-    $unpaidItems = $ledgers->filter(fn ($l) => $l->remainingDue() > 0)->map(function ($l) use ($tenant) {
-        $dueDec = (float) number_format($l->remainingDue() / (10 ** $tenant->currencyMinorUnits()), 2, '.', '');
+    $unpaidItems = $ledgers->filter(fn ($l) => $l->totalDueWithAccruedFine() > 0)->map(function ($l) use ($tenant) {
+        $dueWithFine = $l->totalDueWithAccruedFine();
+        $dueDec = (float) number_format($dueWithFine / (10 ** $tenant->currencyMinorUnits()), 2, '.', '');
+        $accrued = $l->unappliedAccruedFine();
+        $details = $l->accruedFineDetails();
         return [
             'id' => $l->id,
             'head_name' => $l->feeHead?->name ?? 'Fee',
             'structure_name' => $l->feeStructure?->name ?? $l->feeHead?->name,
             'invoice_number' => $l->invoice_number,
             'due_decimal' => $dueDec,
-            'due_formatted' => \App\Support\MoneyFormatter::format($l->remainingDue(), $tenant),
+            'due_formatted' => \App\Support\MoneyFormatter::format($dueWithFine, $tenant),
+            'has_accrued_fine' => $accrued > 0,
+            'accrued_fine_formatted' => \App\Support\MoneyFormatter::format($accrued, $tenant),
+            'days_late' => $details['days_late'],
             'checked' => true,
         ];
     })->values();
@@ -200,9 +206,17 @@
                 </thead>
                 <tbody class="divide-y divide-gray-200">
                     @forelse($ledgers as $ledger)
+                    @php
+                        $accrued = $ledger->unappliedAccruedFine();
+                        $totalFine = $ledger->fine_amount + $accrued;
+                        $remainingDueWithFine = $ledger->totalDueWithAccruedFine();
+                    @endphp
                     <tr class="hover:bg-gray-50 transition">
                         <td class="px-6 py-4 font-mono font-bold text-gray-900">{{ $ledger->invoice_number }}</td>
-                        <td class="px-6 py-4 font-semibold text-gray-800">{{ $ledger->feeHead?->name }}</td>
+                        <td class="px-6 py-4 font-semibold text-gray-800">
+                            <div>{{ $ledger->feeHead?->name }}</div>
+                            <div class="text-[11px] text-gray-400 font-normal">{{ $ledger->feeStructure?->name }}</div>
+                        </td>
                         <td class="px-6 py-4 font-mono">{{ \App\Support\MoneyFormatter::format($ledger->base_amount, $tenant) }}</td>
                         <td class="px-6 py-4 font-mono text-emerald-600">
                             {{ $ledger->discount_amount > 0 ? '-' . \App\Support\MoneyFormatter::format($ledger->discount_amount, $tenant) : '—' }}
@@ -211,7 +225,14 @@
                             {{ $ledger->tax_amount > 0 ? '+' . \App\Support\MoneyFormatter::format($ledger->tax_amount, $tenant) : '—' }}
                         </td>
                         <td class="px-6 py-4 font-mono text-amber-600">
-                            {{ $ledger->fine_amount > 0 ? '+' . \App\Support\MoneyFormatter::format($ledger->fine_amount, $tenant) : '—' }}
+                            @if($totalFine > 0)
+                                <span>+{{ \App\Support\MoneyFormatter::format($totalFine, $tenant) }}</span>
+                                @if($accrued > 0)
+                                    <span class="text-[10px] text-amber-600 block font-sans font-semibold">({{ $ledger->accruedFineDetails()['days_late'] }}d late)</span>
+                                @endif
+                            @else
+                                <span class="text-gray-400">—</span>
+                            @endif
                         </td>
                         <td class="px-6 py-4 font-mono font-bold text-gray-900">
                             {{ \App\Support\MoneyFormatter::format($ledger->net_payable_amount, $tenant) }}
@@ -219,17 +240,23 @@
                         <td class="px-6 py-4 font-mono text-blue-700">
                             {{ \App\Support\MoneyFormatter::format($ledger->paid_amount, $tenant) }}
                         </td>
-                        <td class="px-6 py-4 font-mono font-bold {{ $ledger->remainingDue() > 0 ? 'text-red-600' : 'text-gray-400' }}">
-                            {{ \App\Support\MoneyFormatter::format($ledger->remainingDue(), $tenant) }}
+                        <td class="px-6 py-4 font-mono font-bold {{ $remainingDueWithFine > 0 ? 'text-red-600' : 'text-gray-400' }}">
+                            {{ \App\Support\MoneyFormatter::format($remainingDueWithFine, $tenant) }}
                         </td>
                         <td class="px-6 py-4">
-                            <span class="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase
-                                {{ $ledger->status === 'paid' ? 'bg-green-100 text-green-800' : '' }}
-                                {{ $ledger->status === 'unpaid' ? 'bg-red-100 text-red-800' : '' }}
-                                {{ $ledger->status === 'partial' ? 'bg-amber-100 text-amber-800' : '' }}
-                                {{ $ledger->status === 'waived' ? 'bg-gray-100 text-gray-700' : '' }}">
-                                {{ $ledger->status }}
-                            </span>
+                            @if($remainingDueWithFine > 0 && $ledger->isOverdue())
+                                <span class="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-red-100 text-red-800">
+                                    Overdue ({{ $ledger->due_date ? $ledger->due_date->diffInDays(now()) : 0 }}d)
+                                </span>
+                            @else
+                                <span class="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase
+                                    {{ $ledger->status === 'paid' ? 'bg-green-100 text-green-800' : '' }}
+                                    {{ $ledger->status === 'unpaid' ? 'bg-red-100 text-red-800' : '' }}
+                                    {{ $ledger->status === 'partial' ? 'bg-amber-100 text-amber-800' : '' }}
+                                    {{ $ledger->status === 'waived' ? 'bg-gray-100 text-gray-700' : '' }}">
+                                    {{ $ledger->status }}
+                                </span>
+                            @endif
                         </td>
                         <td class="px-6 py-4 text-right space-x-2 whitespace-nowrap">
                             <a href="{{ route('tenant.students.fees.ledgers.invoice', [$student, $ledger]) }}" target="_blank"
@@ -380,6 +407,84 @@
         </div>
     </div>
 
+    <!-- Comprehensive Fee Activity & Audit Logs -->
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+        <div class="p-6 border-b border-gray-100 flex justify-between items-center">
+            <div>
+                <h3 class="font-bold text-gray-900 text-base">Fee Activity &amp; Audit Logs</h3>
+                <p class="text-xs text-gray-500">Chronological history of fee assignment, amount updates, adjustments, and counter payments.</p>
+            </div>
+            <span class="text-xs text-gray-400 font-semibold">{{ $auditLogs->count() }} Entries</span>
+        </div>
+
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs text-gray-600">
+                <thead class="bg-gray-50 font-bold uppercase text-gray-500 border-b border-gray-200 text-[11px]">
+                    <tr>
+                        <th class="px-6 py-3.5">Timestamp</th>
+                        <th class="px-6 py-3.5">Event</th>
+                        <th class="px-6 py-3.5">Activity Details</th>
+                        <th class="px-6 py-3.5">Actor</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-200">
+                    @forelse($auditLogs as $log)
+                    <tr class="hover:bg-gray-50">
+                        <td class="px-6 py-3.5 font-mono text-gray-700 whitespace-nowrap">
+                            {{ $log->created_at->format('M d, Y h:i A') }}
+                        </td>
+                        <td class="px-6 py-3.5 whitespace-nowrap">
+                            @php
+                                $badgeClass = match($log->event) {
+                                    'fee.assigned' => 'bg-purple-100 text-purple-800',
+                                    'fee.reapplied' => 'bg-indigo-100 text-indigo-800',
+                                    'fee.actual_amount_updated' => 'bg-blue-100 text-blue-800',
+                                    'fee.adjustment_applied' => 'bg-amber-100 text-amber-800',
+                                    'fee.payment_collected' => 'bg-green-100 text-green-800',
+                                    'payment.voided' => 'bg-red-100 text-red-800',
+                                    default => 'bg-gray-100 text-gray-700',
+                                };
+                            @endphp
+                            <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase {{ $badgeClass }}">
+                                {{ str_replace(['fee.', 'payment.'], '', $log->event) }}
+                            </span>
+                        </td>
+                        <td class="px-6 py-3.5 font-mono text-gray-800">
+                            @if(!empty($log->new_values['invoice_number']))
+                                <span class="font-bold text-gray-900 font-sans">Inv #{{ $log->new_values['invoice_number'] }}:</span>
+                            @endif
+                            @if(!empty($log->new_values['fee_structure']))
+                                <span>{{ $log->new_values['fee_structure'] }} &bull;</span>
+                            @endif
+                            @if(isset($log->new_values['base_amount']))
+                                <span>Base: {{ \App\Support\MoneyFormatter::format($log->new_values['base_amount'], $tenant) }} &bull;</span>
+                            @endif
+                            @if(isset($log->new_values['net_payable_amount']))
+                                <span>Net: {{ \App\Support\MoneyFormatter::format($log->new_values['net_payable_amount'], $tenant) }}</span>
+                            @endif
+                            @if(isset($log->new_values['amount']))
+                                <span>Amount: {{ \App\Support\MoneyFormatter::format($log->new_values['amount'], $tenant) }}</span>
+                            @endif
+                            @if(!empty($log->new_values['reason']))
+                                <span class="text-gray-500 font-sans block text-[11px] mt-0.5">Note: {{ $log->new_values['reason'] }}</span>
+                            @endif
+                        </td>
+                        <td class="px-6 py-3.5 text-gray-700 whitespace-nowrap">
+                            {{ $log->user?->name ?? 'System' }}
+                        </td>
+                    </tr>
+                    @empty
+                    <tr>
+                        <td colspan="4" class="px-6 py-8 text-center text-gray-400">
+                            No audit activity recorded for this student yet.
+                        </td>
+                    </tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+    </div>
+
     <!-- Modal 1: Collect Payment Modal -->
     <div x-show="showCollectModal" x-cloak class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
         <div class="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl" @click.away="showCollectModal = false">
@@ -408,6 +513,8 @@
                                     <div>
                                         <span class="font-bold text-gray-800" x-text="item.structure_name"></span>
                                         <span class="text-[10px] text-gray-400 block font-mono" x-text="'Inv: ' + item.invoice_number"></span>
+                                        <span x-show="item.has_accrued_fine" class="text-[10px] text-amber-600 font-semibold block"
+                                              x-text="'Includes +' + item.accrued_fine_formatted + ' late fine (' + item.days_late + 'd overdue)'"></span>
                                     </div>
                                 </div>
                                 <div class="text-right">

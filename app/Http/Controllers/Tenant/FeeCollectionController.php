@@ -69,6 +69,24 @@ class FeeCollectionController extends Controller
         $feeStructures = FeeStructure::where('tenant_id', $tenant->id)->orderBy('name')->get();
         $discountPolicies = DiscountPolicy::where('tenant_id', $tenant->id)->where('is_active', true)->get();
 
+        $auditLogs = \App\Models\AuditLog::with('user')
+            ->where('tenant_id', $tenant->id)
+            ->where(function ($q) use ($student, $ledgers, $payments) {
+                $q->where(function ($sq) use ($student) {
+                    $sq->where('auditable_type', Student::class)
+                       ->where('auditable_id', $student->id);
+                })->orWhere(function ($sq) use ($ledgers) {
+                    $sq->where('auditable_type', StudentFeeLedger::class)
+                       ->whereIn('auditable_id', $ledgers->pluck('id'));
+                })->orWhere(function ($sq) use ($payments) {
+                    $sq->where('auditable_type', Payment::class)
+                       ->whereIn('auditable_id', $payments->pluck('id'));
+                });
+            })
+            ->latest('created_at')
+            ->take(50)
+            ->get();
+
         return view('tenant.finance.student_fees', compact(
             'tenant',
             'student',
@@ -77,6 +95,7 @@ class FeeCollectionController extends Controller
             'adjustments',
             'feeStructures',
             'discountPolicies',
+            'auditLogs',
             'totalBilled',
             'totalDiscounts',
             'totalTaxes',
@@ -112,6 +131,27 @@ class FeeCollectionController extends Controller
 
         $minorUnits = $tenant->currencyMinorUnits();
         $totalAmountMinor = MoneyFormatter::toMinor($validated['amount_decimal'], $minorUnits);
+
+        // Dynamic Late Fee Calculation & Application:
+        // If target ledgers have unapplied accrued late fines, apply them before allocation
+        if (!empty($validated['allocations'])) {
+            foreach ($validated['allocations'] as $ledgerId => $allocDec) {
+                if ((float) $allocDec > 0) {
+                    $l = StudentFeeLedger::where('tenant_id', $tenant->id)
+                        ->where('student_id', $student->id)
+                        ->find($ledgerId);
+                    if ($l && $l->unappliedAccruedFine() > 0) {
+                        $feeService->applyAdjustment(
+                            ledger: $l,
+                            adjustmentType: 'fine_added',
+                            amount: $l->unappliedAccruedFine(),
+                            reason: "Automated late fee penalty calculated at collection",
+                            createdBy: auth()->user()
+                        );
+                    }
+                }
+            }
+        }
 
         // Convert allocations from decimal to minor if passed
         $ledgerAllocationsMinor = [];
@@ -166,13 +206,10 @@ class FeeCollectionController extends Controller
             ? DiscountPolicy::where('tenant_id', $tenant->id)->find($validated['discount_policy_id'])
             : null;
 
-        $existing = StudentFeeLedger::where('student_id', $student->id)
-            ->where('fee_structure_id', $structure->id)
-            ->where('status', '!=', 'cancelled')
-            ->first();
-
-        if ($existing && !$request->boolean('allow_duplicate')) {
-            return back()->with('status', "Fee '{$structure->name}' already exists for this student (Invoice: {$existing->invoice_number}).");
+        $validation = $feeService->canAssignToStudent($student, $structure);
+        if (!$validation['allowed'] && !$request->boolean('allow_duplicate')) {
+            return back()->withErrors(['fee_structure_id' => $validation['reason']])
+                ->with('error', $validation['reason']);
         }
 
         $ledgers = $feeService->generateStudentFeeLedger(
@@ -212,13 +249,10 @@ class FeeCollectionController extends Controller
             ? DiscountPolicy::where('tenant_id', $tenant->id)->find($validated['discount_policy_id'])
             : null;
 
-        $existing = StudentFeeLedger::where('student_id', $student->id)
-            ->where('fee_structure_id', $structure->id)
-            ->where('status', '!=', 'cancelled')
-            ->first();
-
-        if ($existing && !$request->boolean('allow_duplicate')) {
-            return back()->with('status', "Student {$student->full_name} already has '{$structure->name}' (Invoice: {$existing->invoice_number}).");
+        $validation = $feeService->canAssignToStudent($student, $structure);
+        if (!$validation['allowed'] && !$request->boolean('allow_duplicate')) {
+            return back()->withErrors(['fee_structure_id' => $validation['reason']])
+                ->with('error', $validation['reason']);
         }
 
         $ledgers = $feeService->generateStudentFeeLedger(
@@ -302,6 +336,104 @@ class FeeCollectionController extends Controller
         );
 
         return back()->with('status', "Payment {$payment->receipt_number} has been voided. Ledger balances restored.");
+    }
+
+    /**
+     * Direct update of student actual fee base amount with full recalculation and audit logging
+     */
+    public function updateActualFee(Request $request, $param1, $param2 = null): RedirectResponse
+    {
+        $tenant = app('currentTenant');
+        if (auth()->user()?->isParent()) {
+            abort(403, 'Parent accounts are not authorized to update fee amounts.');
+        }
+
+        $ledger = ($param2 instanceof StudentFeeLedger)
+            ? $param2
+            : ($param1 instanceof StudentFeeLedger ? $param1 : StudentFeeLedger::where('tenant_id', $tenant->id)->findOrFail($param2 ?? $param1));
+
+        if (!$tenant || $ledger->tenant_id !== $tenant->id) {
+            abort(404, 'Unauthorized ledger access.');
+        }
+
+        $validated = $request->validate([
+            'base_amount_decimal' => ['required', 'numeric', 'min:0'],
+            'reason' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $newBaseMinor = MoneyFormatter::toMinor($validated['base_amount_decimal'], $tenant->currencyMinorUnits());
+        $oldValues = [
+            'base_amount' => $ledger->base_amount,
+            'discount_amount' => $ledger->discount_amount,
+            'tax_amount' => $ledger->tax_amount,
+            'net_payable_amount' => $ledger->net_payable_amount,
+            'status' => $ledger->status,
+        ];
+
+        $feeHead = $ledger->feeHead()->with('taxRate')->first();
+        $taxRate = $feeHead?->taxRate;
+
+        // Proportional discount recalculation if discount was active
+        $discountAmount = 0;
+        if ($ledger->base_amount > 0 && $ledger->discount_amount > 0) {
+            $discountRatio = $ledger->discount_amount / $ledger->base_amount;
+            $discountAmount = (int) round($newBaseMinor * $discountRatio);
+        }
+
+        $amountAfterDiscount = max(0, $newBaseMinor - $discountAmount);
+        $taxAmount = 0;
+        $netPayable = $amountAfterDiscount;
+
+        if ($taxRate && ($taxRate->is_active ?? true) && $taxRate->rate_bps > 0) {
+            if ($taxRate->is_inclusive) {
+                $taxAmount = (int) round(($amountAfterDiscount * $taxRate->rate_bps) / (10000 + $taxRate->rate_bps));
+                $netPayable = $amountAfterDiscount;
+            } else {
+                $taxAmount = (int) round(($amountAfterDiscount * $taxRate->rate_bps) / 10000);
+                $netPayable = $amountAfterDiscount + $taxAmount;
+            }
+        }
+
+        $netPayable += $ledger->fine_amount;
+        $netPayable = max(0, $netPayable + $ledger->adjustment_net_amount);
+
+        $status = 'unpaid';
+        if ($netPayable <= 0) {
+            $status = 'waived';
+        } elseif ($ledger->paid_amount >= $netPayable) {
+            $status = 'paid';
+        } elseif ($ledger->paid_amount > 0) {
+            $status = 'partial';
+        }
+
+        $ledger->update([
+            'base_amount' => $newBaseMinor,
+            'discount_amount' => $discountAmount,
+            'tax_amount' => $taxAmount,
+            'net_payable_amount' => $netPayable,
+            'status' => $status,
+        ]);
+
+        $newValues = [
+            'base_amount' => $newBaseMinor,
+            'discount_amount' => $discountAmount,
+            'tax_amount' => $taxAmount,
+            'net_payable_amount' => $netPayable,
+            'status' => $status,
+            'reason' => $validated['reason'] ?? 'Actual base fee updated by staff',
+        ];
+
+        \App\Models\AuditLog::log(
+            event: 'fee.actual_amount_updated',
+            auditable: $ledger,
+            oldValues: $oldValues,
+            newValues: $newValues,
+            tenantId: $tenant->id,
+            userId: auth()->id()
+        );
+
+        $formatted = MoneyFormatter::format($newBaseMinor, $tenant);
+        return back()->with('status', "Actual fee for {$ledger->feeHead?->name} updated to {$formatted} successfully.");
     }
 
     public function printReceipt(Student $student, Payment $payment, Request $request): Response

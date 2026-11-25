@@ -573,6 +573,7 @@ class DemoSchoolsSeeder extends Seeder
             'start_date' => Carbon::parse($academicYear->start_date)->startOfMonth()->format('Y-m-d'),
             'end_date' => Carbon::parse($academicYear->start_date)->addMonths(2)->endOfMonth()->format('Y-m-d'),
             'due_date' => Carbon::parse($academicYear->start_date)->addDays(15)->format('Y-m-d'),
+            'fine_rule_id' => $fineRule->id,
             'is_active' => true,
         ]);
 
@@ -584,6 +585,7 @@ class DemoSchoolsSeeder extends Seeder
             'start_date' => Carbon::parse($academicYear->start_date)->addMonths(3)->startOfMonth()->format('Y-m-d'),
             'end_date' => Carbon::parse($academicYear->start_date)->addMonths(5)->endOfMonth()->format('Y-m-d'),
             'due_date' => Carbon::parse($academicYear->start_date)->addMonths(3)->addDays(15)->format('Y-m-d'),
+            'fine_rule_id' => $fineRule->id,
             'is_active' => true,
         ]);
 
@@ -595,6 +597,7 @@ class DemoSchoolsSeeder extends Seeder
             'start_date' => Carbon::parse($academicYear->start_date)->addMonths(6)->startOfMonth()->format('Y-m-d'),
             'end_date' => Carbon::parse($academicYear->start_date)->addMonths(8)->endOfMonth()->format('Y-m-d'),
             'due_date' => Carbon::parse($academicYear->start_date)->addMonths(6)->addDays(15)->format('Y-m-d'),
+            'fine_rule_id' => $fineRule->id,
             'is_active' => true,
         ]);
 
@@ -606,7 +609,19 @@ class DemoSchoolsSeeder extends Seeder
             'start_date' => Carbon::parse($academicYear->start_date)->addMonths(9)->startOfMonth()->format('Y-m-d'),
             'end_date' => Carbon::parse($academicYear->end_date)->format('Y-m-d'),
             'due_date' => Carbon::parse($academicYear->start_date)->addMonths(9)->addDays(15)->format('Y-m-d'),
+            'fine_rule_id' => $fineRule->id,
             'is_active' => true,
+        ]);
+
+        $structAdmission = FeeStructure::create([
+            'tenant_id' => $tenant->id,
+            'academic_year_id' => $academicYear->id,
+            'fee_head_id' => $headTuition->id,
+            'name' => 'One-Time Admission Fee',
+            'billing_cycle' => 'one_time',
+            'amount' => 500000, // ₹5,000.00
+            'due_date' => Carbon::today()->addDays(7)->format('Y-m-d'),
+            'is_admission_fee' => true,
         ]);
 
         $structTuition = FeeStructure::create([
@@ -1066,6 +1081,7 @@ class DemoSchoolsSeeder extends Seeder
             'start_date' => Carbon::parse($academicYear->start_date)->startOfMonth()->format('Y-m-d'),
             'end_date' => Carbon::parse($academicYear->start_date)->addMonths(3)->endOfMonth()->format('Y-m-d'),
             'due_date' => Carbon::parse($academicYear->start_date)->addDays(20)->format('Y-m-d'),
+            'fine_rule_id' => $fineRule->id,
             'is_active' => true,
         ]);
 
@@ -1077,6 +1093,7 @@ class DemoSchoolsSeeder extends Seeder
             'start_date' => Carbon::parse($academicYear->start_date)->addMonths(4)->startOfMonth()->format('Y-m-d'),
             'end_date' => Carbon::parse($academicYear->start_date)->addMonths(7)->endOfMonth()->format('Y-m-d'),
             'due_date' => Carbon::parse($academicYear->start_date)->addMonths(4)->addDays(20)->format('Y-m-d'),
+            'fine_rule_id' => $fineRule->id,
             'is_active' => true,
         ]);
 
@@ -1088,7 +1105,19 @@ class DemoSchoolsSeeder extends Seeder
             'start_date' => Carbon::parse($academicYear->start_date)->addMonths(8)->startOfMonth()->format('Y-m-d'),
             'end_date' => Carbon::parse($academicYear->end_date)->format('Y-m-d'),
             'due_date' => Carbon::parse($academicYear->start_date)->addMonths(8)->addDays(20)->format('Y-m-d'),
+            'fine_rule_id' => $fineRule->id,
             'is_active' => true,
+        ]);
+
+        $structAdmission = FeeStructure::create([
+            'tenant_id' => $tenant->id,
+            'academic_year_id' => $academicYear->id,
+            'fee_head_id' => $headTuition->id,
+            'name' => 'New Student Registration & Admission Fee',
+            'billing_cycle' => 'one_time',
+            'amount' => 100000, // AED 1,000.00
+            'due_date' => Carbon::today()->addDays(7)->format('Y-m-d'),
+            'is_admission_fee' => true,
         ]);
 
         $structTuition = FeeStructure::create([
