@@ -110,28 +110,142 @@ class FinanceSettingsController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'grace_days' => ['required', 'integer', 'min:0'],
-            'fine_type' => ['required', 'in:fixed,per_day,percentage'],
-            'fine_value' => ['required', 'numeric', 'min:0'],
+            'fine_type' => ['required', 'in:fixed,per_day,percentage,tiered'],
+            'fine_value' => ['nullable', 'numeric', 'min:0'],
             'max_fine_cap' => ['nullable', 'numeric', 'min:0'],
+            'slabs' => ['nullable', 'array'],
+            'slabs.*.from_day' => ['required_with:slabs', 'integer', 'min:1'],
+            'slabs.*.to_day' => ['nullable', 'integer', 'min:1'],
+            'slabs.*.fine_type' => ['required_with:slabs', 'in:fixed,per_day,percentage'],
+            'slabs.*.fine_value' => ['required_with:slabs', 'numeric', 'min:0'],
         ]);
 
         $minorUnits = $tenant->currencyMinorUnits();
         $isPercentage = $validated['fine_type'] === 'percentage';
+
+        $processedSlabs = null;
+        if ($validated['fine_type'] === 'tiered' && !empty($validated['slabs'])) {
+            $processedSlabs = [];
+            foreach ($validated['slabs'] as $slab) {
+                $sType = $slab['fine_type'] ?? 'fixed';
+                $sVal = (float) ($slab['fine_value'] ?? 0);
+                $processedSlabs[] = [
+                    'from_day' => (int) $slab['from_day'],
+                    'to_day' => !empty($slab['to_day']) ? (int) $slab['to_day'] : null,
+                    'fine_type' => $sType,
+                    'fine_value' => $sType === 'percentage'
+                        ? (int) round($sVal * 100)
+                        : (int) round($sVal * (10 ** $minorUnits)),
+                ];
+            }
+        }
+
+        $fineValue = 0;
+        if (!empty($validated['fine_value'])) {
+            $fineValue = $isPercentage
+                ? (int) round($validated['fine_value'] * 100)
+                : (int) round($validated['fine_value'] * (10 ** $minorUnits));
+        } elseif (!empty($processedSlabs)) {
+            $fineValue = $processedSlabs[0]['fine_value'] ?? 0;
+        }
 
         FineRule::create([
             'tenant_id' => $tenant->id,
             'name' => $validated['name'],
             'grace_days' => $validated['grace_days'],
             'fine_type' => $validated['fine_type'],
-            'fine_value' => $isPercentage
-                ? (int) round($validated['fine_value'] * 100)
-                : (int) round($validated['fine_value'] * (10 ** $minorUnits)),
+            'fine_value' => $fineValue,
             'max_fine_cap' => !empty($validated['max_fine_cap'])
                 ? (int) round($validated['max_fine_cap'] * (10 ** $minorUnits))
                 : null,
+            'slabs' => $processedSlabs,
         ]);
 
         return back()->with('status', "Fine rule {$validated['name']} created successfully.");
+    }
+
+    public function updateFineRule(Request $request, FineRule $fineRule): RedirectResponse
+    {
+        $tenant = app('currentTenant');
+        if (!$tenant || $fineRule->tenant_id !== $tenant->id) {
+            abort(404);
+        }
+
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'grace_days' => ['required', 'integer', 'min:0'],
+            'fine_type' => ['required', 'in:fixed,per_day,percentage,tiered'],
+            'fine_value' => ['nullable', 'numeric', 'min:0'],
+            'max_fine_cap' => ['nullable', 'numeric', 'min:0'],
+            'slabs' => ['nullable', 'array'],
+            'slabs.*.from_day' => ['required_with:slabs', 'integer', 'min:1'],
+            'slabs.*.to_day' => ['nullable', 'integer', 'min:1'],
+            'slabs.*.fine_type' => ['required_with:slabs', 'in:fixed,per_day,percentage'],
+            'slabs.*.fine_value' => ['required_with:slabs', 'numeric', 'min:0'],
+        ]);
+
+        $minorUnits = $tenant->currencyMinorUnits();
+        $isPercentage = $validated['fine_type'] === 'percentage';
+
+        $processedSlabs = null;
+        if ($validated['fine_type'] === 'tiered' && !empty($validated['slabs'])) {
+            $processedSlabs = [];
+            foreach ($validated['slabs'] as $slab) {
+                $sType = $slab['fine_type'] ?? 'fixed';
+                $sVal = (float) ($slab['fine_value'] ?? 0);
+                $processedSlabs[] = [
+                    'from_day' => (int) $slab['from_day'],
+                    'to_day' => !empty($slab['to_day']) ? (int) $slab['to_day'] : null,
+                    'fine_type' => $sType,
+                    'fine_value' => $sType === 'percentage'
+                        ? (int) round($sVal * 100)
+                        : (int) round($sVal * (10 ** $minorUnits)),
+                ];
+            }
+        }
+
+        $fineValue = 0;
+        if (!empty($validated['fine_value'])) {
+            $fineValue = $isPercentage
+                ? (int) round($validated['fine_value'] * 100)
+                : (int) round($validated['fine_value'] * (10 ** $minorUnits));
+        } elseif (!empty($processedSlabs)) {
+            $fineValue = $processedSlabs[0]['fine_value'] ?? 0;
+        }
+
+        $fineRule->update([
+            'name' => $validated['name'],
+            'grace_days' => $validated['grace_days'],
+            'fine_type' => $validated['fine_type'],
+            'fine_value' => $fineValue,
+            'max_fine_cap' => !empty($validated['max_fine_cap'])
+                ? (int) round($validated['max_fine_cap'] * (10 ** $minorUnits))
+                : null,
+            'slabs' => $processedSlabs,
+        ]);
+
+        return back()->with('status', "Fine rule {$fineRule->name} updated successfully.");
+    }
+
+    public function destroyFineRule(FineRule $fineRule): RedirectResponse
+    {
+        $tenant = app('currentTenant');
+        if (!$tenant || $fineRule->tenant_id !== $tenant->id) {
+            abort(404);
+        }
+
+        \App\Models\FeeStructure::where('tenant_id', $tenant->id)
+            ->where('fine_rule_id', $fineRule->id)
+            ->update(['fine_rule_id' => null]);
+
+        \App\Models\AcademicQuarter::where('tenant_id', $tenant->id)
+            ->where('fine_rule_id', $fineRule->id)
+            ->update(['fine_rule_id' => null]);
+
+        $name = $fineRule->name;
+        $fineRule->delete();
+
+        return back()->with('status', "Fine rule {$name} deleted successfully.");
     }
 
     public function storeDiscountPolicy(Request $request): RedirectResponse

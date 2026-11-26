@@ -165,6 +165,14 @@
                     <span>School Settings</span>
                 </a>
                 @endif
+
+                @if(auth()->user()->isSchoolAdmin() || auth()->user()->hasPermission('roles.manage'))
+                <a href="{{ route('tenant.roles.index') }}"
+                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.roles.*') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
+                    <span>🛡️</span>
+                    <span>Roles & Permissions</span>
+                </a>
+                @endif
             </nav>
             @endif
         </div>

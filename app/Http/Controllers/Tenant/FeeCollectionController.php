@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Tenant;
 use App\Http\Controllers\Controller;
 use App\Models\DiscountPolicy;
 use App\Models\FeeAdjustment;
+use App\Models\FeeHead;
 use App\Models\FeeStructure;
 use App\Models\Payment;
 use App\Models\Student;
@@ -115,8 +116,8 @@ class FeeCollectionController extends Controller
             abort(404);
         }
 
-        if (auth()->user()?->isParent()) {
-            abort(403, 'Parent accounts are not authorized to collect fees.');
+        if (!auth()->user()?->can('fees.collect')) {
+            abort(403, 'Unauthorized to collect fees.');
         }
 
         $validated = $request->validate([
@@ -132,42 +133,118 @@ class FeeCollectionController extends Controller
         $minorUnits = $tenant->currencyMinorUnits();
         $totalAmountMinor = MoneyFormatter::toMinor($validated['amount_decimal'], $minorUnits);
 
-        // Dynamic Late Fee Calculation & Application:
-        // If target ledgers have unapplied accrued late fines, apply them before allocation
+        // Ensure Late Fee Fine Head exists
+        $fineHead = FeeHead::firstOrCreate(
+            ['tenant_id' => $tenant->id, 'type' => 'fine', 'code' => 'LATE-FINE'],
+            [
+                'name' => 'Late Fee Fine',
+                'category' => 'other',
+                'is_refundable' => false,
+            ]
+        );
+
+        $fineAllocationsMinor = [];
+
+        // 1. Explicit fine_allocations from interactive checkboxes
+        $inputFineAllocations = $request->input('fine_allocations', []);
+        if (is_array($inputFineAllocations)) {
+            foreach ($inputFineAllocations as $targetLedgerId => $fineDec) {
+                if ((float) $fineDec > 0) {
+                    $targetLedger = StudentFeeLedger::where('tenant_id', $tenant->id)
+                        ->where('student_id', $student->id)
+                        ->find($targetLedgerId);
+
+                    if ($targetLedger) {
+                        $fineMinor = MoneyFormatter::toMinor($fineDec, $minorUnits);
+                        $fineInvoice = $feeService->generateInvoiceNumber($tenant);
+
+                        $fineLedger = StudentFeeLedger::create([
+                            'tenant_id' => $tenant->id,
+                            'invoice_number' => $fineInvoice,
+                            'student_id' => $student->id,
+                            'parent_ledger_id' => $targetLedger->id,
+                            'academic_year_id' => $targetLedger->academic_year_id,
+                            'fee_structure_id' => $targetLedger->fee_structure_id,
+                            'fee_head_id' => $fineHead->id,
+                            'base_amount' => $fineMinor,
+                            'discount_amount' => 0,
+                            'tax_amount' => 0,
+                            'fine_amount' => 0,
+                            'adjustment_net_amount' => 0,
+                            'net_payable_amount' => $fineMinor,
+                            'paid_amount' => 0,
+                            'due_date' => now()->toDateString(),
+                            'status' => 'unpaid',
+                        ]);
+
+                        $fineAllocationsMinor[$fineLedger->id] = $fineMinor;
+                    }
+                }
+            }
+        }
+
+        // 2. Base ledger allocations
+        $ledgerAllocationsMinor = [];
         if (!empty($validated['allocations'])) {
             foreach ($validated['allocations'] as $ledgerId => $allocDec) {
                 if ((float) $allocDec > 0) {
                     $l = StudentFeeLedger::where('tenant_id', $tenant->id)
                         ->where('student_id', $student->id)
                         ->find($ledgerId);
-                    if ($l && $l->unappliedAccruedFine() > 0) {
-                        $feeService->applyAdjustment(
-                            ledger: $l,
-                            adjustmentType: 'fine_added',
-                            amount: $l->unappliedAccruedFine(),
-                            reason: "Automated late fee penalty calculated at collection",
-                            createdBy: auth()->user()
-                        );
+
+                    if (!$l) {
+                        continue;
+                    }
+
+                    $allocMinor = MoneyFormatter::toMinor($allocDec, $minorUnits);
+                    $remDue = $l->remainingDue();
+
+                    // If allocation exceeds remaining base due, and there's an unapplied accrued fine not already in fine_allocations
+                    if ($allocMinor > $remDue && $l->unappliedAccruedFine() > 0 && !isset($inputFineAllocations[$ledgerId])) {
+                        $baseAlloc = min($allocMinor, $remDue);
+                        $finePart = min($allocMinor - $baseAlloc, $l->unappliedAccruedFine());
+
+                        if ($baseAlloc > 0) {
+                            $ledgerAllocationsMinor[$l->id] = $baseAlloc;
+                        }
+
+                        if ($finePart > 0) {
+                            $fineInvoice = $feeService->generateInvoiceNumber($tenant);
+                            $fineLedger = StudentFeeLedger::create([
+                                'tenant_id' => $tenant->id,
+                                'invoice_number' => $fineInvoice,
+                                'student_id' => $student->id,
+                                'parent_ledger_id' => $l->id,
+                                'academic_year_id' => $l->academic_year_id,
+                                'fee_structure_id' => $l->fee_structure_id,
+                                'fee_head_id' => $fineHead->id,
+                                'base_amount' => $finePart,
+                                'discount_amount' => 0,
+                                'tax_amount' => 0,
+                                'fine_amount' => 0,
+                                'adjustment_net_amount' => 0,
+                                'net_payable_amount' => $finePart,
+                                'paid_amount' => 0,
+                                'due_date' => now()->toDateString(),
+                                'status' => 'unpaid',
+                            ]);
+                            $fineAllocationsMinor[$fineLedger->id] = $finePart;
+                        }
+                    } else {
+                        $ledgerAllocationsMinor[$ledgerId] = $allocMinor;
                     }
                 }
             }
         }
 
-        // Convert allocations from decimal to minor if passed
-        $ledgerAllocationsMinor = [];
-        if (!empty($validated['allocations'])) {
-            foreach ($validated['allocations'] as $ledgerId => $allocDec) {
-                if ((float) $allocDec > 0) {
-                    $ledgerAllocationsMinor[$ledgerId] = MoneyFormatter::toMinor($allocDec, $minorUnits);
-                }
-            }
-        }
+        // Combine base allocations and separate fine allocations
+        $allAllocationsMinor = $ledgerAllocationsMinor + $fineAllocationsMinor;
 
         $payment = $feeService->recordPayment(
             student: $student,
             totalAmount: $totalAmountMinor,
             paymentMode: $validated['payment_mode'],
-            ledgerAllocations: $ledgerAllocationsMinor,
+            ledgerAllocations: $allAllocationsMinor,
             options: [
                 'guardian_id' => $validated['guardian_id'] ?? null,
                 'cheque_number' => $validated['cheque_number'] ?? null,
@@ -279,8 +356,8 @@ class FeeCollectionController extends Controller
     ): RedirectResponse {
         $tenant = app('currentTenant');
 
-        if (auth()->user()?->isParent()) {
-            abort(403, 'Parent accounts are not authorized to adjust fees.');
+        if (!auth()->user()?->can('fees.adjust')) {
+            abort(403, 'Unauthorized to adjust fees.');
         }
 
         // Security check
@@ -317,8 +394,8 @@ class FeeCollectionController extends Controller
     ): RedirectResponse {
         $tenant = app('currentTenant');
 
-        if (auth()->user()?->isParent()) {
-            abort(403, 'Parent accounts are not authorized to void payments.');
+        if (!auth()->user()?->can('fees.void_payment')) {
+            abort(403, 'Unauthorized to void payments.');
         }
 
         if (!$tenant || $student->tenant_id !== $tenant->id || $payment->tenant_id !== $tenant->id || $payment->student_id !== $student->id) {
@@ -344,8 +421,8 @@ class FeeCollectionController extends Controller
     public function updateActualFee(Request $request, $param1, $param2 = null): RedirectResponse
     {
         $tenant = app('currentTenant');
-        if (auth()->user()?->isParent()) {
-            abort(403, 'Parent accounts are not authorized to update fee amounts.');
+        if (!auth()->user()?->can('fees.adjust')) {
+            abort(403, 'Unauthorized to adjust fee amounts.');
         }
 
         $ledger = ($param2 instanceof StudentFeeLedger)

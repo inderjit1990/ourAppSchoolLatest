@@ -381,7 +381,10 @@
                                                         @if($totalFineDisplay > 0)
                                                             <span class="font-bold">+{{ \App\Support\MoneyFormatter::format($totalFineDisplay, $tenant) }}</span>
                                                             @if($unappliedFine > 0)
-                                                                <span class="text-[10px] text-amber-600 block font-sans font-semibold">({{ $ledger->accruedFineDetails()['days_late'] }}d late)</span>
+                                                                @php $fineInfo = $ledger->accruedFineDetails(); @endphp
+                                                                <span class="text-[10px] text-amber-600 block font-sans font-semibold">
+                                                                    {{ $fineInfo['tier_description'] ?? ($fineInfo['days_late'] . 'd late') }}
+                                                                </span>
                                                             @endif
                                                         @else
                                                             <span class="text-gray-400">—</span>

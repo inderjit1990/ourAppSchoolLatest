@@ -78,8 +78,8 @@ class FeeStructureController extends Controller
                 ];
             }
 
-            $qKey = $st->academic_quarter_id ? $st->academic_quarter_id : ($st->is_admission_fee ? 'admission' : 'other');
-            $qName = $st->academicQuarter?->name ?? ($st->is_admission_fee ? '🎓 One-Time Admission Fees' : 'Annual & General Fee Schedules');
+            $qKey = $st->academic_quarter_id ? $st->academic_quarter_id : ($st->is_one_time ? 'one_time' : 'other');
+            $qName = $st->academicQuarter?->name ?? ($st->is_one_time ? '📌 One-Time Fee Schedules' : 'Annual & General Fee Schedules');
 
             if (!isset($groupedStructures[$cKey]['quarters'][$qKey])) {
                 $groupedStructures[$cKey]['quarters'][$qKey] = [
@@ -120,6 +120,7 @@ class FeeStructureController extends Controller
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
+            'type' => ['nullable', 'in:fee,fine,other'],
             'code' => [
                 'required',
                 'string',
@@ -134,6 +135,7 @@ class FeeStructureController extends Controller
         FeeHead::create([
             'tenant_id' => $tenant->id,
             'name' => $validated['name'],
+            'type' => $validated['type'] ?? 'fee',
             'code' => strtoupper($validated['code']),
             'category' => $validated['category'],
             'tax_rate_id' => $validated['tax_rate_id'] ?? null,
@@ -152,6 +154,7 @@ class FeeStructureController extends Controller
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
+            'type' => ['nullable', 'in:fee,fine,other'],
             'code' => [
                 'required',
                 'string',
@@ -165,6 +168,7 @@ class FeeStructureController extends Controller
 
         $feeHead->update([
             'name' => $validated['name'],
+            'type' => $validated['type'] ?? $feeHead->type ?? 'fee',
             'code' => strtoupper($validated['code']),
             'category' => $validated['category'],
             'tax_rate_id' => $validated['tax_rate_id'] ?? null,
@@ -184,15 +188,24 @@ class FeeStructureController extends Controller
             'school_class_id' => ['nullable', 'exists:school_classes,id'],
             'fee_head_id' => ['required', 'exists:fee_heads,id'],
             'fine_rule_id' => ['nullable', 'exists:fine_rules,id'],
-            'name' => ['required', 'string', 'max:255'],
+            'name' => ['nullable', 'string', 'max:255'],
             'billing_cycle' => ['nullable', 'in:one_time,monthly,quarterly,termly,annual'],
             'amount_decimal' => ['required', 'numeric', 'min:0'],
             'due_date' => ['nullable', 'date'],
             'is_optional' => ['nullable', 'boolean'],
             'is_admission_fee' => ['nullable', 'boolean'],
+            'is_one_time' => ['nullable', 'boolean'],
         ]);
 
-        $isAdmission = $request->boolean('is_admission_fee');
+        $feeHead = FeeHead::where('tenant_id', $tenant->id)->findOrFail($validated['fee_head_id']);
+        $scheduleName = !empty($validated['name']) && trim($validated['name']) !== ''
+            ? trim($validated['name'])
+            : $feeHead->name;
+
+        $isOneTime = $request->boolean('is_one_time') || $request->boolean('is_admission_fee');
+        $isAdmissionFee = $request->boolean('is_admission_fee')
+            || (stripos($feeHead->name, 'admission') !== false || stripos($scheduleName, 'admission') !== false || strtolower($feeHead->code) === 'adm');
+
         $quarter = !empty($validated['academic_quarter_id'])
             ? AcademicQuarter::where('tenant_id', $tenant->id)->find($validated['academic_quarter_id'])
             : null;
@@ -201,7 +214,7 @@ class FeeStructureController extends Controller
             $billingCycle = 'quarterly';
             $dueDate = !empty($validated['due_date']) ? $validated['due_date'] : ($quarter->due_date?->format('Y-m-d') ?? $quarter->end_date?->format('Y-m-d'));
             $fineRuleId = !empty($validated['fine_rule_id']) ? $validated['fine_rule_id'] : $quarter->fine_rule_id;
-        } elseif ($isAdmission) {
+        } elseif ($isOneTime) {
             $billingCycle = 'one_time';
             $dueDate = !empty($validated['due_date']) ? $validated['due_date'] : date('Y-m-d');
             $fineRuleId = $validated['fine_rule_id'] ?? null;
@@ -227,15 +240,16 @@ class FeeStructureController extends Controller
             'school_class_id' => $validated['school_class_id'] ?? null,
             'fee_head_id' => $validated['fee_head_id'],
             'fine_rule_id' => $fineRuleId,
-            'name' => $validated['name'],
+            'name' => $scheduleName,
             'billing_cycle' => $billingCycle,
             'amount' => $amountMinor,
             'due_date' => $dueDate,
             'is_optional' => $request->boolean('is_optional'),
-            'is_admission_fee' => $isAdmission,
+            'is_admission_fee' => $isAdmissionFee && $isOneTime,
+            'is_one_time' => $isOneTime,
         ]);
 
-        return back()->with('status', "Fee structure {$validated['name']} created successfully.");
+        return back()->with('status', "Fee structure {$scheduleName} created successfully.");
     }
 
     public function updateFeeStructure(Request $request, FeeStructure $feeStructure): RedirectResponse
@@ -251,15 +265,24 @@ class FeeStructureController extends Controller
             'school_class_id' => ['nullable', 'exists:school_classes,id'],
             'fee_head_id' => ['required', 'exists:fee_heads,id'],
             'fine_rule_id' => ['nullable', 'exists:fine_rules,id'],
-            'name' => ['required', 'string', 'max:255'],
+            'name' => ['nullable', 'string', 'max:255'],
             'billing_cycle' => ['nullable', 'in:one_time,monthly,quarterly,termly,annual'],
             'amount_decimal' => ['required', 'numeric', 'min:0'],
             'due_date' => ['nullable', 'date'],
             'is_optional' => ['nullable', 'boolean'],
             'is_admission_fee' => ['nullable', 'boolean'],
+            'is_one_time' => ['nullable', 'boolean'],
         ]);
 
-        $isAdmission = $request->boolean('is_admission_fee');
+        $feeHead = FeeHead::where('tenant_id', $tenant->id)->findOrFail($validated['fee_head_id']);
+        $scheduleName = !empty($validated['name']) && trim($validated['name']) !== ''
+            ? trim($validated['name'])
+            : $feeHead->name;
+
+        $isOneTime = $request->boolean('is_one_time') || $request->boolean('is_admission_fee');
+        $isAdmissionFee = $request->boolean('is_admission_fee')
+            || (stripos($feeHead->name, 'admission') !== false || stripos($scheduleName, 'admission') !== false || strtolower($feeHead->code) === 'adm');
+
         $quarter = !empty($validated['academic_quarter_id'])
             ? AcademicQuarter::where('tenant_id', $tenant->id)->find($validated['academic_quarter_id'])
             : null;
@@ -268,7 +291,7 @@ class FeeStructureController extends Controller
             $billingCycle = 'quarterly';
             $dueDate = !empty($validated['due_date']) ? $validated['due_date'] : ($quarter->due_date?->format('Y-m-d') ?? $quarter->end_date?->format('Y-m-d'));
             $fineRuleId = !empty($validated['fine_rule_id']) ? $validated['fine_rule_id'] : $quarter->fine_rule_id;
-        } elseif ($isAdmission) {
+        } elseif ($isOneTime) {
             $billingCycle = 'one_time';
             $dueDate = !empty($validated['due_date']) ? $validated['due_date'] : date('Y-m-d');
             $fineRuleId = $validated['fine_rule_id'] ?? null;
@@ -293,15 +316,16 @@ class FeeStructureController extends Controller
             'school_class_id' => $validated['school_class_id'] ?? null,
             'fee_head_id' => $validated['fee_head_id'],
             'fine_rule_id' => $fineRuleId,
-            'name' => $validated['name'],
+            'name' => $scheduleName,
             'billing_cycle' => $billingCycle,
             'amount' => $amountMinor,
             'due_date' => $dueDate,
             'is_optional' => $request->boolean('is_optional'),
-            'is_admission_fee' => $isAdmission,
+            'is_admission_fee' => $isAdmissionFee && $isOneTime,
+            'is_one_time' => $isOneTime,
         ]);
 
-        return back()->with('status', "Fee structure {$feeStructure->name} updated successfully.");
+        return back()->with('status', "Fee structure {$scheduleName} updated successfully.");
     }
 
     public function storeQuarter(Request $request): RedirectResponse
@@ -387,43 +411,106 @@ class FeeStructureController extends Controller
             : $tenant->currentAcademicYear()->first();
 
         if (!$academicYear) {
-            return back()->withErrors(['academic_year_id' => 'No active academic year found to generate quarters.']);
+            return back()->withErrors(['academic_year_id' => 'No active academic year found to generate billing periods.']);
         }
 
         $start = Carbon::parse($academicYear->start_date);
+        $end = Carbon::parse($academicYear->end_date);
+        $periodType = $request->input('period_type', 'quarters');
 
-        $quarters = [
-            [
-                'name' => 'Quarter 1',
-                'code' => 'Q1',
-                'start_date' => $start->copy()->format('Y-m-d'),
-                'end_date' => $start->copy()->addMonths(3)->subDay()->format('Y-m-d'),
-                'due_date' => $start->copy()->addDays(15)->format('Y-m-d'),
-            ],
-            [
-                'name' => 'Quarter 2',
-                'code' => 'Q2',
-                'start_date' => $start->copy()->addMonths(3)->format('Y-m-d'),
-                'end_date' => $start->copy()->addMonths(6)->subDay()->format('Y-m-d'),
-                'due_date' => $start->copy()->addMonths(3)->addDays(15)->format('Y-m-d'),
-            ],
-            [
-                'name' => 'Quarter 3',
-                'code' => 'Q3',
-                'start_date' => $start->copy()->addMonths(6)->format('Y-m-d'),
-                'end_date' => $start->copy()->addMonths(9)->subDay()->format('Y-m-d'),
-                'due_date' => $start->copy()->addMonths(6)->addDays(15)->format('Y-m-d'),
-            ],
-            [
-                'name' => 'Quarter 4',
-                'code' => 'Q4',
-                'start_date' => $start->copy()->addMonths(9)->format('Y-m-d'),
-                'end_date' => Carbon::parse($academicYear->end_date)->format('Y-m-d'),
-                'due_date' => $start->copy()->addMonths(9)->addDays(15)->format('Y-m-d'),
-            ],
-        ];
+        if ($periodType === 'terms' || $periodType === 'terms_3') {
+            // 3 Terms (Cambridge, IB, British, UAE/Gulf)
+            $periods = [
+                [
+                    'name' => 'Term 1',
+                    'code' => 'T1',
+                    'start_date' => $start->copy()->format('Y-m-d'),
+                    'end_date' => $start->copy()->addMonths(4)->subDay()->format('Y-m-d'),
+                    'due_date' => $start->copy()->addDays(15)->format('Y-m-d'),
+                ],
+                [
+                    'name' => 'Term 2',
+                    'code' => 'T2',
+                    'start_date' => $start->copy()->addMonths(4)->format('Y-m-d'),
+                    'end_date' => $start->copy()->addMonths(8)->subDay()->format('Y-m-d'),
+                    'due_date' => $start->copy()->addMonths(4)->addDays(15)->format('Y-m-d'),
+                ],
+                [
+                    'name' => 'Term 3',
+                    'code' => 'T3',
+                    'start_date' => $start->copy()->addMonths(8)->format('Y-m-d'),
+                    'end_date' => $end->format('Y-m-d'),
+                    'due_date' => $start->copy()->addMonths(8)->addDays(15)->format('Y-m-d'),
+                ],
+            ];
+            $label = '3 Terms (Term 1 to Term 3)';
+        } elseif ($periodType === 'semesters' || $periodType === 'semesters_2') {
+            // 2 Semesters (American, Collegiate)
+            $periods = [
+                [
+                    'name' => 'Semester 1',
+                    'code' => 'SEM1',
+                    'start_date' => $start->copy()->format('Y-m-d'),
+                    'end_date' => $start->copy()->addMonths(6)->subDay()->format('Y-m-d'),
+                    'due_date' => $start->copy()->addDays(15)->format('Y-m-d'),
+                ],
+                [
+                    'name' => 'Semester 2',
+                    'code' => 'SEM2',
+                    'start_date' => $start->copy()->addMonths(6)->format('Y-m-d'),
+                    'end_date' => $end->format('Y-m-d'),
+                    'due_date' => $start->copy()->addMonths(6)->addDays(15)->format('Y-m-d'),
+                ],
+            ];
+            $label = '2 Semesters (Semester 1 & 2)';
+        } elseif ($periodType === 'annual' || $periodType === 'annual_1') {
+            // 1 Annual Session
+            $periods = [
+                [
+                    'name' => 'Annual Session',
+                    'code' => 'ANN',
+                    'start_date' => $start->copy()->format('Y-m-d'),
+                    'end_date' => $end->format('Y-m-d'),
+                    'due_date' => $start->copy()->addDays(30)->format('Y-m-d'),
+                ],
+            ];
+            $label = 'Annual Session Period';
+        } else {
+            // Standard 4 Quarters (CBSE, ICSE, State Boards)
+            $periods = [
+                [
+                    'name' => 'Quarter 1',
+                    'code' => 'Q1',
+                    'start_date' => $start->copy()->format('Y-m-d'),
+                    'end_date' => $start->copy()->addMonths(3)->subDay()->format('Y-m-d'),
+                    'due_date' => $start->copy()->addDays(15)->format('Y-m-d'),
+                ],
+                [
+                    'name' => 'Quarter 2',
+                    'code' => 'Q2',
+                    'start_date' => $start->copy()->addMonths(3)->format('Y-m-d'),
+                    'end_date' => $start->copy()->addMonths(6)->subDay()->format('Y-m-d'),
+                    'due_date' => $start->copy()->addMonths(3)->addDays(15)->format('Y-m-d'),
+                ],
+                [
+                    'name' => 'Quarter 3',
+                    'code' => 'Q3',
+                    'start_date' => $start->copy()->addMonths(6)->format('Y-m-d'),
+                    'end_date' => $start->copy()->addMonths(9)->subDay()->format('Y-m-d'),
+                    'due_date' => $start->copy()->addMonths(6)->addDays(15)->format('Y-m-d'),
+                ],
+                [
+                    'name' => 'Quarter 4',
+                    'code' => 'Q4',
+                    'start_date' => $start->copy()->addMonths(9)->format('Y-m-d'),
+                    'end_date' => $end->format('Y-m-d'),
+                    'due_date' => $start->copy()->addMonths(9)->addDays(15)->format('Y-m-d'),
+                ],
+            ];
+            $label = 'Standard 4 Quarters (Q1 to Q4)';
+        }
 
-        foreach ($quarters as $qData) {
+        foreach ($periods as $qData) {
             AcademicQuarter::updateOrCreate(
                 [
                     'tenant_id' => $tenant->id,
@@ -440,7 +527,7 @@ class FeeStructureController extends Controller
             );
         }
 
-        return back()->with('status', "Standard 4 Quarters (Q1 to Q4) generated for {$academicYear->name}.");
+        return back()->with('status', "{$label} successfully generated for {$academicYear->name}.");
     }
 
     public function generateBulkInvoices(Request $request, UniversalFeeService $feeService): RedirectResponse

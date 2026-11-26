@@ -238,6 +238,36 @@
                 </tbody>
             </table>
         </div>
+
+        <!-- Configured Fine Heads (Late Fee Fine, Library Fine, etc.) -->
+        <div class="bg-white rounded-xl border border-gray-200 p-5 space-y-3">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h4 class="text-xs font-bold text-gray-900 uppercase tracking-wider">⚠️ Configured Late Fee &amp; Fine Heads</h4>
+                    <p class="text-[11px] text-gray-500">Fine fee heads attached to collected penalties and late fee invoices.</p>
+                </div>
+                <a href="{{ route('tenant.finance.structures') }}" class="text-xs font-bold text-blue-600 hover:underline">
+                    Manage in Fee Heads &rarr;
+                </a>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                @forelse($feeHeads->where('type', 'fine') as $fineHead)
+                    <div class="p-3 bg-amber-50/50 border border-amber-200 rounded-xl flex items-center justify-between">
+                        <div>
+                            <span class="text-xs font-bold text-gray-900 block">{{ $fineHead->name }}</span>
+                            <span class="text-[10px] font-mono text-gray-500 uppercase">{{ $fineHead->code }} &bull; {{ $fineHead->category }}</span>
+                        </div>
+                        <span class="px-2 py-0.5 text-[9px] font-extrabold uppercase bg-amber-100 text-amber-800 border border-amber-300 rounded">
+                            FINE
+                        </span>
+                    </div>
+                @empty
+                    <div class="col-span-3 text-center py-4 text-xs text-gray-400 bg-gray-50 rounded-xl border border-dashed border-gray-200">
+                        No dedicated fine heads configured yet. Default "Late Fee Fine" head is automatically utilized upon collection.
+                    </div>
+                @endforelse
+            </div>
+        </div>
     </div>
 
     <!-- Tab 4: Discount Policies -->

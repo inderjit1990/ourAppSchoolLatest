@@ -198,6 +198,8 @@ class DemoSchoolsSeeder extends Seeder
 
         app()->instance('currentTenant', $tenant);
 
+        $roles = app(\App\Services\Rbac\TenantRoleProvisioner::class)->provisionDefaultRoles($tenant);
+
         TenantFinanceSetting::create([
             'tenant_id' => $tenant->id,
             'currency_code' => 'INR',
@@ -542,9 +544,18 @@ class DemoSchoolsSeeder extends Seeder
         $headLab = FeeHead::create([
             'tenant_id' => $tenant->id,
             'name' => 'Computer & Robotics Lab',
+            'type' => 'fee',
             'code' => 'LAB',
             'category' => 'other',
             'tax_rate_id' => $taxGst18->id,
+        ]);
+
+        $headLateFine = FeeHead::create([
+            'tenant_id' => $tenant->id,
+            'name' => 'Late Fee Fine',
+            'type' => 'fine',
+            'code' => 'LATE-FINE',
+            'category' => 'other',
         ]);
 
         $fineRule = FineRule::create([
@@ -733,6 +744,13 @@ class DemoSchoolsSeeder extends Seeder
             collector: $accountant
         );
 
+        // Assign RBAC roles to all seeded Greenfield users
+        foreach (User::where('tenant_id', $tenant->id)->get() as $u) {
+            if ($u->role && isset($roles[$u->role])) {
+                $u->roles()->syncWithoutDetaching([$roles[$u->role]->id]);
+            }
+        }
+
         $portalUrl = "http://greenfield.{$centralDomain}/login";
 
         return [
@@ -777,6 +795,8 @@ class DemoSchoolsSeeder extends Seeder
         ]);
 
         app()->instance('currentTenant', $tenant);
+
+        $roles = app(\App\Services\Rbac\TenantRoleProvisioner::class)->provisionDefaultRoles($tenant);
 
         TenantFinanceSetting::create([
             'tenant_id' => $tenant->id,
@@ -1060,9 +1080,18 @@ class DemoSchoolsSeeder extends Seeder
         $headKit = FeeHead::create([
             'tenant_id' => $tenant->id,
             'name' => 'Uniform & Books Kit',
+            'type' => 'fee',
             'code' => 'UNIF',
             'category' => 'other',
             'tax_rate_id' => $taxVat5->id,
+        ]);
+
+        $headLateFine = FeeHead::create([
+            'tenant_id' => $tenant->id,
+            'name' => 'Late Fee Fine',
+            'type' => 'fine',
+            'code' => 'LATE-FINE',
+            'category' => 'other',
         ]);
 
         $fineRule = FineRule::create([
@@ -1248,6 +1277,13 @@ class DemoSchoolsSeeder extends Seeder
             reason: 'Cheque bounced due to insufficient funds (Drawer: Omar Al-Farsi)',
             voidedBy: $accountant
         );
+
+        // Assign RBAC roles to all seeded Al Noor users
+        foreach (User::where('tenant_id', $tenant->id)->get() as $u) {
+            if ($u->role && isset($roles[$u->role])) {
+                $u->roles()->syncWithoutDetaching([$roles[$u->role]->id]);
+            }
+        }
 
         $portalSubdomainUrl = "http://alnoor.{$centralDomain}/login";
         $portalCustomUrl = "http://portal.alnooracademy.test/login";

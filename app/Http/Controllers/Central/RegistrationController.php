@@ -144,6 +144,11 @@ class RegistrationController extends Controller
                 'is_active' => true,
             ]);
 
+            $roles = app(\App\Services\Rbac\TenantRoleProvisioner::class)->provisionDefaultRoles($tenant);
+            if (isset($roles['school_admin'])) {
+                $user->roles()->attach($roles['school_admin']->id);
+            }
+
             AuditLog::log(
                 event: 'tenant.registered',
                 auditable: $tenant,
@@ -203,7 +208,12 @@ class RegistrationController extends Controller
                     Cache::forget("tenant:host:{$tenant->custom_domain}");
                 }
 
-                AuditLog::log(
+                $roles = app(\App\Services\Rbac\TenantRoleProvisioner::class)->provisionDefaultRoles($tenant);
+                if (isset($roles['school_admin'])) {
+                    $user->roles()->syncWithoutDetaching([$roles['school_admin']->id]);
+                }
+
+            AuditLog::log(
                     event: 'tenant.trial_activated',
                     auditable: $tenant,
                     oldValues: ['status' => 'pending_verification'],

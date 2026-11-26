@@ -4,24 +4,49 @@
 
 @section('content')
 @php
-    $unpaidItems = $ledgers->filter(fn ($l) => $l->totalDueWithAccruedFine() > 0)->map(function ($l) use ($tenant) {
-        $dueWithFine = $l->totalDueWithAccruedFine();
-        $dueDec = (float) number_format($dueWithFine / (10 ** $tenant->currencyMinorUnits()), 2, '.', '');
+    $minorUnits = $tenant->currencyMinorUnits();
+    $unpaidItems = collect();
+
+    foreach ($ledgers as $l) {
+        $remDue = $l->remainingDue();
         $accrued = $l->unappliedAccruedFine();
         $details = $l->accruedFineDetails();
-        return [
-            'id' => $l->id,
-            'head_name' => $l->feeHead?->name ?? 'Fee',
-            'structure_name' => $l->feeStructure?->name ?? $l->feeHead?->name,
-            'invoice_number' => $l->invoice_number,
-            'due_decimal' => $dueDec,
-            'due_formatted' => \App\Support\MoneyFormatter::format($dueWithFine, $tenant),
-            'has_accrued_fine' => $accrued > 0,
-            'accrued_fine_formatted' => \App\Support\MoneyFormatter::format($accrued, $tenant),
-            'days_late' => $details['days_late'],
-            'checked' => true,
-        ];
-    })->values();
+
+        // 1. Base fee line item
+        if ($remDue > 0) {
+            $dueDec = (float) number_format($remDue / (10 ** $minorUnits), 2, '.', '');
+            $unpaidItems->push([
+                'id' => $l->id,
+                'is_fine' => false,
+                'field_name' => 'allocations[' . $l->id . ']',
+                'head_name' => $l->feeHead?->name ?? 'Fee',
+                'structure_name' => $l->feeStructure?->name ?? $l->feeHead?->name,
+                'invoice_number' => $l->invoice_number,
+                'due_decimal' => $dueDec,
+                'due_formatted' => \App\Support\MoneyFormatter::format($remDue, $tenant),
+                'tier_description' => null,
+                'checked' => true,
+            ]);
+        }
+
+        // 2. Separate late fine fee line item
+        if ($accrued > 0) {
+            $fineDec = (float) number_format($accrued / (10 ** $minorUnits), 2, '.', '');
+            $tierInfo = $details['tier_description'] ?: ($details['days_late'] . 'd overdue');
+            $unpaidItems->push([
+                'id' => 'fine_' . $l->id,
+                'is_fine' => true,
+                'field_name' => 'fine_allocations[' . $l->id . ']',
+                'head_name' => 'Late Fee Fine',
+                'structure_name' => 'Late Fee Fine (' . ($l->feeStructure?->name ?? $l->feeHead?->name) . ')',
+                'invoice_number' => 'Fine for ' . $l->invoice_number,
+                'due_decimal' => $fineDec,
+                'due_formatted' => \App\Support\MoneyFormatter::format($accrued, $tenant),
+                'tier_description' => $tierInfo,
+                'checked' => true,
+            ]);
+        }
+    }
 @endphp
 
 <div class="space-y-8" x-data="{
@@ -214,8 +239,17 @@
                     <tr class="hover:bg-gray-50 transition">
                         <td class="px-6 py-4 font-mono font-bold text-gray-900">{{ $ledger->invoice_number }}</td>
                         <td class="px-6 py-4 font-semibold text-gray-800">
-                            <div>{{ $ledger->feeHead?->name }}</div>
-                            <div class="text-[11px] text-gray-400 font-normal">{{ $ledger->feeStructure?->name }}</div>
+                            <div class="flex items-center gap-1.5">
+                                <span>{{ $ledger->feeHead?->name }}</span>
+                                @if($ledger->feeHead?->type === 'fine' || $ledger->parent_ledger_id)
+                                    <span class="px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-amber-100 text-amber-800 border border-amber-300">FINE</span>
+                                @endif
+                            </div>
+                            @if($ledger->parentLedger)
+                                <div class="text-[10px] text-gray-400 font-normal">Late penalty for {{ $ledger->parentLedger->invoice_number }}</div>
+                            @elseif($ledger->feeStructure)
+                                <div class="text-[11px] text-gray-400 font-normal">{{ $ledger->feeStructure?->name }}</div>
+                            @endif
                         </td>
                         <td class="px-6 py-4 font-mono">{{ \App\Support\MoneyFormatter::format($ledger->base_amount, $tenant) }}</td>
                         <td class="px-6 py-4 font-mono text-emerald-600">
@@ -228,7 +262,10 @@
                             @if($totalFine > 0)
                                 <span>+{{ \App\Support\MoneyFormatter::format($totalFine, $tenant) }}</span>
                                 @if($accrued > 0)
-                                    <span class="text-[10px] text-amber-600 block font-sans font-semibold">({{ $ledger->accruedFineDetails()['days_late'] }}d late)</span>
+                                    @php $fineDetails = $ledger->accruedFineDetails(); @endphp
+                                    <span class="text-[10px] text-amber-600 block font-sans font-semibold">
+                                        {{ $fineDetails['tier_description'] ?? ($fineDetails['days_late'] . 'd late') }}
+                                    </span>
                                 @endif
                             @else
                                 <span class="text-gray-400">—</span>
@@ -506,22 +543,26 @@
 
                     <div class="border border-gray-200 rounded-xl overflow-hidden divide-y divide-gray-100 max-h-48 overflow-y-auto bg-gray-50/50">
                         <template x-for="(item, idx) in items" :key="item.id">
-                            <label class="flex items-center justify-between p-2.5 hover:bg-white cursor-pointer transition text-xs">
+                            <label class="flex items-center justify-between p-2.5 hover:bg-white cursor-pointer transition text-xs"
+                                   :class="item.is_fine ? 'bg-amber-50/70 border-l-2 border-amber-500' : ''">
                                 <div class="flex items-center gap-2.5">
                                     <input type="checkbox" x-model="item.checked" @change="calculateTotal()"
                                            class="w-4 h-4 rounded text-blue-600 border-gray-300 focus:ring-blue-500">
                                     <div>
-                                        <span class="font-bold text-gray-800" x-text="item.structure_name"></span>
-                                        <span class="text-[10px] text-gray-400 block font-mono" x-text="'Inv: ' + item.invoice_number"></span>
-                                        <span x-show="item.has_accrued_fine" class="text-[10px] text-amber-600 font-semibold block"
-                                              x-text="'Includes +' + item.accrued_fine_formatted + ' late fine (' + item.days_late + 'd overdue)'"></span>
+                                        <div class="flex items-center gap-1.5">
+                                            <span class="font-bold text-gray-800" x-text="item.structure_name"></span>
+                                            <span x-show="item.is_fine" class="px-1.5 py-0.5 text-[9px] font-extrabold bg-amber-100 text-amber-800 border border-amber-300 rounded">FINE</span>
+                                        </div>
+                                        <span class="text-[10px] text-gray-400 block font-mono" x-text="item.invoice_number"></span>
+                                        <span x-show="item.tier_description" class="text-[10px] text-amber-700 font-semibold block"
+                                              x-text="item.tier_description"></span>
                                     </div>
                                 </div>
                                 <div class="text-right">
                                     <span class="font-bold font-mono text-gray-900" x-text="item.due_formatted"></span>
-                                    <span class="text-[10px] text-gray-400 block">Due</span>
+                                    <span class="text-[10px] text-gray-400 block" x-text="item.is_fine ? 'Late Fine' : 'Fee Due'"></span>
                                 </div>
-                                <input type="hidden" :name="'allocations[' + item.id + ']'" :value="item.checked ? item.due_decimal : 0">
+                                <input type="hidden" :name="item.field_name" :value="item.checked ? item.due_decimal : 0">
                             </label>
                         </template>
                         <div x-show="items.length === 0" class="p-4 text-center text-gray-400 text-xs">

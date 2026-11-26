@@ -11,6 +11,7 @@ use App\Http\Controllers\Tenant\FeeCollectionController;
 use App\Http\Controllers\Tenant\FeeStructureController;
 use App\Http\Controllers\Tenant\FinanceSettingsController;
 use App\Http\Controllers\Tenant\GuardianLookupController;
+use App\Http\Controllers\Tenant\RoleController;
 use App\Http\Controllers\Tenant\SchoolClassController;
 use App\Http\Controllers\Tenant\StaffController;
 use App\Http\Controllers\Tenant\StudentController;
@@ -139,6 +140,13 @@ Route::middleware(['ensure.tenant'])->group(function () {
             // Staff Directory
             Route::get('/staff', [StaffController::class, 'index'])->name('tenant.staff.index');
             Route::post('/staff', [StaffController::class, 'store'])->name('tenant.staff.store');
+            Route::put('/staff/{user}', [StaffController::class, 'update'])->name('tenant.staff.update');
+
+            // Roles & Permissions (RBAC)
+            Route::get('/settings/roles', [RoleController::class, 'index'])->name('tenant.roles.index');
+            Route::post('/settings/roles', [RoleController::class, 'store'])->name('tenant.roles.store');
+            Route::put('/settings/roles/{role}', [RoleController::class, 'update'])->name('tenant.roles.update');
+            Route::delete('/settings/roles/{role}', [RoleController::class, 'destroy'])->name('tenant.roles.destroy');
 
             // Students & Admissions
             Route::get('/students', [StudentController::class, 'index'])->name('tenant.students.index');
@@ -166,6 +174,8 @@ Route::middleware(['ensure.tenant'])->group(function () {
                 Route::post('/finance/settings', [FinanceSettingsController::class, 'updateSettings'])->name('tenant.finance.settings.update');
                 Route::post('/finance/tax-rates', [FinanceSettingsController::class, 'storeTaxRate'])->name('tenant.finance.tax-rates.store');
                 Route::post('/finance/fine-rules', [FinanceSettingsController::class, 'storeFineRule'])->name('tenant.finance.fine-rules.store');
+                Route::put('/finance/fine-rules/{fineRule}', [FinanceSettingsController::class, 'updateFineRule'])->name('tenant.finance.fine-rules.update');
+                Route::delete('/finance/fine-rules/{fineRule}', [FinanceSettingsController::class, 'destroyFineRule'])->name('tenant.finance.fine-rules.destroy');
                 Route::post('/finance/discount-policies', [FinanceSettingsController::class, 'storeDiscountPolicy'])->name('tenant.finance.discount-policies.store');
 
                 Route::get('/finance/structures', [FeeStructureController::class, 'index'])->name('tenant.finance.structures');

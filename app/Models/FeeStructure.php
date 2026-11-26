@@ -26,6 +26,7 @@ class FeeStructure extends Model
         'due_date',
         'is_optional',
         'is_admission_fee',
+        'is_one_time',
     ];
 
     protected $casts = [
@@ -33,7 +34,13 @@ class FeeStructure extends Model
         'due_date' => 'date',
         'is_optional' => 'boolean',
         'is_admission_fee' => 'boolean',
+        'is_one_time' => 'boolean',
     ];
+
+    public function getIsOneTimeAttribute(): bool
+    {
+        return (bool) ($this->attributes['is_one_time'] ?? false) || (bool) ($this->attributes['is_admission_fee'] ?? false);
+    }
 
     public function getEffectiveFineRuleAttribute(): ?FineRule
     {

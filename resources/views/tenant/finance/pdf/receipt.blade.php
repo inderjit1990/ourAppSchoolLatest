@@ -122,7 +122,14 @@
             @foreach($payment->allocations as $idx => $alloc)
             <tr>
                 <td style="width: 30px;">{{ $idx + 1 }}</td>
-                <td><strong>{{ $alloc->ledger?->feeHead?->name }}</strong></td>
+                <td>
+                    <strong>{{ $alloc->ledger?->feeHead?->name }}</strong>
+                    @if($alloc->ledger?->feeHead?->type === 'fine' || $alloc->ledger?->parent_ledger_id)
+                        <span style="font-size: 9px; background: #fee2e2; color: #991b1b; padding: 1px 4px; border-radius: 3px; font-weight: bold; margin-left: 4px;">FINE</span>
+                    @elseif($alloc->ledger?->feeStructure)
+                        <span style="font-size: 10px; color: #6b7280; display: block;">{{ $alloc->ledger->feeStructure->name }}</span>
+                    @endif
+                </td>
                 <td style="font-family: monospace;">{{ $alloc->ledger?->invoice_number }}</td>
                 <td style="text-align: right; font-family: monospace; font-weight: bold;">
                     {{ \App\Support\MoneyFormatter::format($alloc->allocated_amount, $tenant) }}

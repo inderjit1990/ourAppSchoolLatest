@@ -257,7 +257,39 @@ class UniversalFeeService
      */
     public function canAssignToStudent(Student $student, FeeStructure $structure): array
     {
-        // 1. Exact same fee structure duplicate check
+        // 1. One-Time Fee check: can only be assigned once in student lifetime for this fee head / structure
+        if ($structure->is_one_time) {
+            $oneTimeExisting = StudentFeeLedger::where('student_id', $student->id)
+                ->where('status', '!=', 'cancelled')
+                ->where(function ($q) use ($structure) {
+                    $q->where('fee_structure_id', $structure->id)
+                      ->orWhere('fee_head_id', $structure->fee_head_id);
+                    if ($structure->is_admission_fee) {
+                        $q->orWhereHas('feeStructure', function ($sq) {
+                            $sq->where('is_admission_fee', true)
+                               ->where(function ($ssq) {
+                                   $ssq->where('name', 'like', '%admission%')
+                                       ->orWhereHas('feeHead', function ($fHeadQ) {
+                                           $fHeadQ->where('name', 'like', '%admission%')
+                                                  ->orWhere('category', 'admission');
+                                       });
+                               });
+                        });
+                    }
+                })
+                ->first();
+
+            if ($oneTimeExisting) {
+                $feeLabel = $structure->is_admission_fee ? 'a one-time admission fee' : "one-time fee '{$structure->name}'";
+                return [
+                    'allowed' => false,
+                    'reason' => "Student {$student->full_name} has already been charged {$feeLabel} (Invoice #{$oneTimeExisting->invoice_number}). One-time fees cannot be assigned multiple times.",
+                    'existing_invoice' => $oneTimeExisting->invoice_number,
+                ];
+            }
+        }
+
+        // 2. Exact same fee structure duplicate check
         $exactExisting = StudentFeeLedger::where('student_id', $student->id)
             ->where('fee_structure_id', $structure->id)
             ->where('status', '!=', 'cancelled')
@@ -269,24 +301,6 @@ class UniversalFeeService
                 'reason' => "Student {$student->full_name} is already assigned fee schedule '{$structure->name}' (Invoice #{$exactExisting->invoice_number}).",
                 'existing_invoice' => $exactExisting->invoice_number,
             ];
-        }
-
-        // 2. One-Time Admission Fee check: can only be assigned once in student lifetime
-        if ($structure->is_admission_fee) {
-            $admissionExisting = StudentFeeLedger::where('student_id', $student->id)
-                ->where('status', '!=', 'cancelled')
-                ->whereHas('feeStructure', function ($q) {
-                    $q->where('is_admission_fee', true);
-                })
-                ->first();
-
-            if ($admissionExisting) {
-                return [
-                    'allowed' => false,
-                    'reason' => "Student {$student->full_name} has already been charged a one-time admission fee (Invoice #{$admissionExisting->invoice_number}). Admission fee cannot be assigned multiple times.",
-                    'existing_invoice' => $admissionExisting->invoice_number,
-                ];
-            }
         }
 
         // 3. Quarter + Fee Head check: cannot assign same fee head twice in the same quarter
@@ -666,34 +680,19 @@ class UniversalFeeService
                 continue;
             }
 
-            $daysLate = $ledger->due_date->diffInDays($checkDate, false);
-            if ($daysLate <= $fineRule->grace_days) {
-                continue;
-            }
-
-            $effectiveDays = $daysLate - $fineRule->grace_days;
-
-            $calculatedFine = 0;
-            if ($fineRule->fine_type === 'fixed') {
-                $calculatedFine = $fineRule->fine_value;
-            } elseif ($fineRule->fine_type === 'per_day') {
-                $calculatedFine = $fineRule->fine_value * $effectiveDays;
-            } elseif ($fineRule->fine_type === 'percentage') {
-                $calculatedFine = (int) round(($ledger->base_amount * $fineRule->fine_value) / 10000);
-            }
-
-            if ($fineRule->max_fine_cap) {
-                $calculatedFine = min($calculatedFine, $fineRule->max_fine_cap);
-            }
-
+            $calculatedFine = $ledger->calculateAccruedFine($checkDate);
             $deltaFine = $calculatedFine - $ledger->fine_amount;
 
             if ($deltaFine > 0) {
+                $daysLate = $ledger->due_date ? $ledger->due_date->diffInDays($checkDate, false) : 0;
+                $details = $ledger->accruedFineDetails($checkDate);
+                $tierDesc = !empty($details['tier_description']) ? " [{$details['tier_description']}]" : '';
+
                 $this->applyAdjustment(
                     ledger: $ledger,
                     adjustmentType: 'fine_added',
                     amount: $deltaFine,
-                    reason: "Late fee penalty ({$effectiveDays} days past grace period)"
+                    reason: "Late fee penalty ({$daysLate} days overdue){$tierDesc}"
                 );
                 $appliedCount++;
             }

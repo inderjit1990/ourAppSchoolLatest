@@ -30,6 +30,7 @@ class StudentFeeLedger extends Model
         'paid_amount',
         'due_date',
         'status',
+        'parent_ledger_id',
     ];
 
     protected $casts = [
@@ -83,6 +84,16 @@ class StudentFeeLedger extends Model
         return $this->hasMany(PaymentAllocation::class);
     }
 
+    public function parentLedger(): BelongsTo
+    {
+        return $this->belongsTo(StudentFeeLedger::class, 'parent_ledger_id');
+    }
+
+    public function childFines(): HasMany
+    {
+        return $this->hasMany(StudentFeeLedger::class, 'parent_ledger_id');
+    }
+
     public function refunds(): HasMany
     {
         return $this->hasMany(FeeRefund::class);
@@ -132,6 +143,38 @@ class StudentFeeLedger extends Model
             $fineAmount = (int) ($fineRule->fine_value * $effectiveDays);
         } elseif ($fineRule->fine_type === 'percentage') {
             $fineAmount = (int) round(($this->base_amount * $fineRule->fine_value) / 10000);
+        } elseif ($fineRule->fine_type === 'tiered') {
+            $slabs = collect($fineRule->slabs ?? [])->sortBy('from_day')->values();
+
+            // Find matching slab for current days late
+            $matchedSlab = null;
+            foreach ($slabs as $slab) {
+                $from = (int) ($slab['from_day'] ?? 1);
+                $to = !empty($slab['to_day']) ? (int) $slab['to_day'] : null;
+
+                if ($daysLate >= $from && (is_null($to) || $daysLate <= $to)) {
+                    $matchedSlab = $slab;
+                    break;
+                }
+            }
+
+            // If beyond highest slab, use the final slab
+            if (!$matchedSlab && $slabs->isNotEmpty()) {
+                $matchedSlab = $slabs->last();
+            }
+
+            if ($matchedSlab) {
+                $sType = $matchedSlab['fine_type'] ?? 'fixed';
+                $sVal = (int) ($matchedSlab['fine_value'] ?? 0);
+
+                if ($sType === 'fixed') {
+                    $fineAmount = $sVal;
+                } elseif ($sType === 'per_day') {
+                    $fineAmount = (int) ($sVal * $daysLate);
+                } elseif ($sType === 'percentage') {
+                    $fineAmount = (int) round(($this->base_amount * $sVal) / 10000);
+                }
+            }
         }
 
         if ($fineRule->max_fine_cap) {
@@ -157,7 +200,40 @@ class StudentFeeLedger extends Model
         $graceDays = $fineRule ? (int) $fineRule->grace_days : 0;
         $effectiveDays = max(0, $daysLate - $graceDays);
         $accruedAmount = $this->calculateAccruedFine($checkDate);
-        $unapplied = max(0, $accruedAmount - $this->fine_amount);
+        $childFinesSum = $this->relationLoaded('childFines')
+            ? $this->childFines->where('status', '!=', 'cancelled')->sum('base_amount')
+            : $this->childFines()->where('status', '!=', 'cancelled')->sum('base_amount');
+        $alreadyHandled = $this->fine_amount + $childFinesSum;
+        $unapplied = max(0, $accruedAmount - $alreadyHandled);
+
+        $activeTierDescription = null;
+        if ($daysLate > 0 && $daysLate <= $graceDays) {
+            $activeTierDescription = "Within {$graceDays}-day grace period (No fine)";
+        } elseif ($fineRule && $fineRule->fine_type === 'tiered') {
+            $slabs = collect($fineRule->slabs ?? [])->sortBy('from_day')->values();
+            foreach ($slabs as $slab) {
+                $from = (int) ($slab['from_day'] ?? 1);
+                $to = !empty($slab['to_day']) ? (int) $slab['to_day'] : null;
+
+                if ($daysLate >= $from && (is_null($to) || $daysLate <= $to)) {
+                    $sType = $slab['fine_type'] ?? 'fixed';
+                    $sVal = (int) ($slab['fine_value'] ?? 0);
+                    $tenant = $this->tenant ?? app('currentTenant');
+                    $formattedVal = $sType === 'percentage'
+                        ? number_format($sVal / 100, 2) . '%'
+                        : ($tenant ? \App\Support\MoneyFormatter::format($sVal, $tenant) : (string) $sVal);
+
+                    if ($sType === 'per_day') {
+                        $activeTierDescription = "Tier {$from}–" . ($to ? "{$to}d" : '+') . " ({$daysLate}d @ {$formattedVal}/day)";
+                    } elseif ($sType === 'fixed') {
+                        $activeTierDescription = "Tier {$from}d+ (Fixed penalty {$formattedVal})";
+                    } else {
+                        $activeTierDescription = "Tier {$from}–" . ($to ? "{$to}d" : '+') . " ({$formattedVal})";
+                    }
+                    break;
+                }
+            }
+        }
 
         return [
             'has_fine_rule' => !is_null($fineRule),
@@ -171,6 +247,7 @@ class StudentFeeLedger extends Model
             'already_billed_fine' => $this->fine_amount,
             'unapplied_fine' => $unapplied,
             'is_fine_active' => $unapplied > 0,
+            'tier_description' => $activeTierDescription,
         ];
     }
 
@@ -179,12 +256,21 @@ class StudentFeeLedger extends Model
      */
     public function totalDueWithAccruedFine(?\Carbon\Carbon $asOfDate = null): int
     {
-        $unapplied = max(0, $this->calculateAccruedFine($asOfDate) - $this->fine_amount);
-        return $this->remainingDue() + $unapplied;
+        return $this->remainingDue() + $this->unappliedAccruedFine($asOfDate);
     }
 
     public function unappliedAccruedFine(?\Carbon\Carbon $asOfDate = null): int
     {
-        return max(0, $this->calculateAccruedFine($asOfDate) - $this->fine_amount);
+        if ($this->feeHead?->type === 'fine' || $this->parent_ledger_id) {
+            return 0;
+        }
+
+        $childFinesSum = $this->relationLoaded('childFines')
+            ? $this->childFines->where('status', '!=', 'cancelled')->sum('base_amount')
+            : $this->childFines()->where('status', '!=', 'cancelled')->sum('base_amount');
+
+        $alreadyHandled = $this->fine_amount + $childFinesSum;
+
+        return max(0, $this->calculateAccruedFine($asOfDate) - $alreadyHandled);
     }
 }

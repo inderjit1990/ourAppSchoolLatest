@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Traits\BelongsToTenant;
+use App\Traits\HasRolesAndPermissions;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -12,7 +13,7 @@ use Illuminate\Notifications\Notifiable;
 
 class User extends Authenticatable implements MustVerifyEmail
 {
-    use HasFactory, HasUuids, Notifiable, BelongsToTenant;
+    use HasFactory, HasUuids, Notifiable, BelongsToTenant, HasRolesAndPermissions;
 
     protected $fillable = [
         'tenant_id',
@@ -50,22 +51,22 @@ class User extends Authenticatable implements MustVerifyEmail
 
     public function isSchoolAdmin(): bool
     {
-        return $this->role === 'school_admin';
+        return $this->role === 'school_admin' || $this->hasRole('school_admin') || $this->hasRole('School Admin');
     }
 
     public function isParent(): bool
     {
-        return $this->role === 'parent';
+        return $this->role === 'parent' || $this->hasRole('parent') || $this->hasRole('Parent');
     }
 
     public function isAccountant(): bool
     {
-        return $this->role === 'accountant';
+        return $this->role === 'accountant' || $this->hasRole('accountant') || $this->hasRole('Accountant');
     }
 
     public function isTeacher(): bool
     {
-        return $this->role === 'teacher';
+        return $this->role === 'teacher' || $this->hasRole('teacher') || $this->hasRole('Teacher');
     }
 
     public function guardian(): \Illuminate\Database\Eloquent\Relations\HasOne
