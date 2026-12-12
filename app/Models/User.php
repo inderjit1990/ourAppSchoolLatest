@@ -8,12 +8,13 @@ use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 
 class User extends Authenticatable implements MustVerifyEmail
 {
-    use HasFactory, HasUuids, Notifiable, BelongsToTenant, HasRolesAndPermissions;
+    use HasFactory, HasUuids, Notifiable, BelongsToTenant, HasRolesAndPermissions, SoftDeletes;
 
     protected $fillable = [
         'tenant_id',
@@ -38,6 +39,11 @@ class User extends Authenticatable implements MustVerifyEmail
         'is_active' => 'boolean',
         'password' => 'hashed',
     ];
+
+    public function setEmailAttribute(?string $value): void
+    {
+        $this->attributes['email'] = $value !== null ? strtolower(trim($value)) : null;
+    }
 
     public function tenant(): BelongsTo
     {
@@ -67,6 +73,16 @@ class User extends Authenticatable implements MustVerifyEmail
     public function isTeacher(): bool
     {
         return $this->role === 'teacher' || $this->hasRole('teacher') || $this->hasRole('Teacher');
+    }
+
+    public function isStudent(): bool
+    {
+        return $this->role === 'student' || $this->hasRole('student') || $this->hasRole('Student');
+    }
+
+    public function student(): \Illuminate\Database\Eloquent\Relations\HasOne
+    {
+        return $this->hasOne(Student::class);
     }
 
     public function guardian(): \Illuminate\Database\Eloquent\Relations\HasOne

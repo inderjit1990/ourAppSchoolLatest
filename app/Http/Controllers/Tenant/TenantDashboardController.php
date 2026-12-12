@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Payment;
 use App\Models\Student;
 use App\Models\StudentFeeLedger;
+use App\Services\Academics\TimetableSubstitutionService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\View\View;
@@ -21,7 +22,15 @@ class TenantDashboardController extends Controller
             return $this->parentDashboard($request, $tenant, $user);
         }
 
-        return view('tenant.dashboard', compact('tenant'));
+        if ($user && $user->isStudent()) {
+            return app(StudentPortalController::class)->index($request);
+        }
+
+        $todaySchedule = $user
+            ? app(TimetableSubstitutionService::class)->getDailyScheduleForTeacher($tenant->id, $user, now())
+            : collect();
+
+        return view('tenant.dashboard', compact('tenant', 'todaySchedule'));
     }
 
     /**
@@ -110,8 +119,21 @@ class TenantDashboardController extends Controller
         return response('Attendance Module Workspace', 200);
     }
 
-    public function smsAlerts(): Response
+    public function smsAlerts(): View
     {
-        return response('SMS Module Workspace', 200);
+        if (!auth()->user()?->hasAnyPermission(['settings.manage', 'notices.manage'])) {
+            abort(403, 'Unauthorized to access SMS & Notification Alerts.');
+        }
+
+        $tenant = app('currentTenant');
+        $settings = \App\Models\TenantNotificationSetting::forTenant($tenant);
+        $recentAlerts = \App\Models\AttendanceRecord::where('tenant_id', $tenant->id)
+            ->where('status', 'absent')
+            ->with(['student', 'session.schoolClass', 'session.section'])
+            ->latest('updated_at')
+            ->limit(25)
+            ->get();
+
+        return view('tenant.sms_alerts.index', compact('tenant', 'settings', 'recentAlerts'));
     }
 }

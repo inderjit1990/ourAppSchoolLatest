@@ -15,8 +15,16 @@ use Illuminate\View\View;
 
 class StaffController extends Controller
 {
+    protected function authorizeStaffManagement(): void
+    {
+        if (!auth()->user()?->hasPermission('settings.manage')) {
+            abort(403, 'Missing permission: settings.manage');
+        }
+    }
+
     public function index(): View
     {
+        $this->authorizeStaffManagement();
         $tenant = app('currentTenant');
         $staffMembers = $tenant->users()
             ->whereNotIn('role', ['parent', 'student'])
@@ -32,6 +40,7 @@ class StaffController extends Controller
 
     public function store(Request $request): RedirectResponse
     {
+        $this->authorizeStaffManagement();
         $tenant = app('currentTenant');
 
         $validated = $request->validate([
@@ -46,7 +55,7 @@ class StaffController extends Controller
             'phone' => ['nullable', 'string', 'max:30'],
             'role' => ['nullable', 'string', 'max:50'],
             'role_ids' => ['nullable', 'array'],
-            'role_ids.*' => ['exists:roles,id'],
+            'role_ids.*' => [Rule::exists('roles', 'id')->where('tenant_id', $tenant->id)],
             'password' => ['required', 'string', 'min:8'],
         ]);
 
@@ -96,6 +105,7 @@ class StaffController extends Controller
 
     public function update(Request $request, User $user): RedirectResponse
     {
+        $this->authorizeStaffManagement();
         $tenant = app('currentTenant');
         if ($user->tenant_id !== $tenant->id) {
             abort(404);
@@ -113,7 +123,7 @@ class StaffController extends Controller
             'phone' => ['nullable', 'string', 'max:30'],
             'role' => ['nullable', 'string', 'max:50'],
             'role_ids' => ['nullable', 'array'],
-            'role_ids.*' => ['exists:roles,id'],
+            'role_ids.*' => [Rule::exists('roles', 'id')->where('tenant_id', $tenant->id)],
             'password' => ['nullable', 'string', 'min:8'],
         ]);
 

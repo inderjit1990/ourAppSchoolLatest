@@ -397,7 +397,7 @@ class RbacTest extends TestCase
         $deleteCustomResponse = $this->actingAs($adminUser)
             ->delete("{$domain}/settings/roles/{$customRole->id}");
         $deleteCustomResponse->assertStatus(302);
-        $this->assertDatabaseMissing('roles', ['id' => $customRole->id]);
+        $this->assertSoftDeleted('roles', ['id' => $customRole->id]);
     }
 
     /**

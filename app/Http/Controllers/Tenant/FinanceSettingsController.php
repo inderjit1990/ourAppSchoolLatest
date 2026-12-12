@@ -11,12 +11,21 @@ use App\Models\TenantFinanceSetting;
 use App\Support\CountryHelper;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 class FinanceSettingsController extends Controller
 {
+    protected function authorizeFinanceAccess(): void
+    {
+        if (!auth()->user()?->hasAnyPermission(['fees.manage_structures', 'settings.manage'])) {
+            abort(403, 'Unauthorized to manage finance settings.');
+        }
+    }
+
     public function index(): View
     {
+        $this->authorizeFinanceAccess();
         $tenant = app('currentTenant');
         $settings = $tenant->financeSettings ?? TenantFinanceSetting::firstOrCreate(
             ['tenant_id' => $tenant->id],
@@ -51,6 +60,7 @@ class FinanceSettingsController extends Controller
 
     public function updateSettings(Request $request): RedirectResponse
     {
+        $this->authorizeFinanceAccess();
         $tenant = app('currentTenant');
 
         $validated = $request->validate([
@@ -84,6 +94,7 @@ class FinanceSettingsController extends Controller
 
     public function storeTaxRate(Request $request): RedirectResponse
     {
+        $this->authorizeFinanceAccess();
         $tenant = app('currentTenant');
 
         $validated = $request->validate([
@@ -105,6 +116,7 @@ class FinanceSettingsController extends Controller
 
     public function storeFineRule(Request $request): RedirectResponse
     {
+        $this->authorizeFinanceAccess();
         $tenant = app('currentTenant');
 
         $validated = $request->validate([
@@ -166,6 +178,7 @@ class FinanceSettingsController extends Controller
 
     public function updateFineRule(Request $request, FineRule $fineRule): RedirectResponse
     {
+        $this->authorizeFinanceAccess();
         $tenant = app('currentTenant');
         if (!$tenant || $fineRule->tenant_id !== $tenant->id) {
             abort(404);
@@ -229,6 +242,7 @@ class FinanceSettingsController extends Controller
 
     public function destroyFineRule(FineRule $fineRule): RedirectResponse
     {
+        $this->authorizeFinanceAccess();
         $tenant = app('currentTenant');
         if (!$tenant || $fineRule->tenant_id !== $tenant->id) {
             abort(404);
@@ -250,6 +264,7 @@ class FinanceSettingsController extends Controller
 
     public function storeDiscountPolicy(Request $request): RedirectResponse
     {
+        $this->authorizeFinanceAccess();
         $tenant = app('currentTenant');
 
         $validated = $request->validate([
@@ -257,7 +272,7 @@ class FinanceSettingsController extends Controller
             'discount_type' => ['required', 'in:percentage,fixed'],
             'value' => ['required', 'numeric', 'min:0'],
             'max_discount_cap' => ['nullable', 'numeric', 'min:0'],
-            'applicable_fee_head_id' => ['nullable', 'exists:fee_heads,id'],
+            'applicable_fee_head_id' => ['nullable', Rule::exists('fee_heads', 'id')->where('tenant_id', $tenant->id)],
             'requires_approval' => ['nullable', 'boolean'],
         ]);
 

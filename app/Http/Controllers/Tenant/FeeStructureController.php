@@ -24,8 +24,23 @@ use Illuminate\View\View;
 
 class FeeStructureController extends Controller
 {
+    protected function authorizeFeeView(): void
+    {
+        if (!auth()->user()?->hasAnyPermission(['fees.view', 'fees.manage_structures'])) {
+            abort(403, 'Unauthorized to view fee structures.');
+        }
+    }
+
+    protected function authorizeFeeManage(): void
+    {
+        if (!auth()->user()?->hasPermission('fees.manage_structures')) {
+            abort(403, 'Missing permission: fees.manage_structures');
+        }
+    }
+
     public function index(): View
     {
+        $this->authorizeFeeView();
         $tenant = app('currentTenant');
         $academicYears = AcademicYear::where('tenant_id', $tenant->id)->latest('start_date')->get();
         $currentYear = $tenant->currentAcademicYear()->first() ?? $academicYears->first();
@@ -116,6 +131,7 @@ class FeeStructureController extends Controller
 
     public function storeFeeHead(Request $request): RedirectResponse
     {
+        $this->authorizeFeeManage();
         $tenant = app('currentTenant');
 
         $validated = $request->validate([
@@ -128,7 +144,7 @@ class FeeStructureController extends Controller
                 Rule::unique('fee_heads', 'code')->where('tenant_id', $tenant->id),
             ],
             'category' => ['required', 'in:tuition,transport,boarding,activity,deposit,other'],
-            'tax_rate_id' => ['nullable', 'exists:tax_rates,id'],
+            'tax_rate_id' => ['nullable', Rule::exists('tax_rates', 'id')->where('tenant_id', $tenant->id)],
             'is_refundable' => ['nullable', 'boolean'],
         ]);
 
@@ -147,6 +163,7 @@ class FeeStructureController extends Controller
 
     public function updateFeeHead(Request $request, FeeHead $feeHead): RedirectResponse
     {
+        $this->authorizeFeeManage();
         $tenant = app('currentTenant');
         if ($feeHead->tenant_id !== $tenant->id) {
             abort(404);
@@ -162,7 +179,7 @@ class FeeStructureController extends Controller
                 Rule::unique('fee_heads', 'code')->where('tenant_id', $tenant->id)->ignore($feeHead->id),
             ],
             'category' => ['required', 'in:tuition,transport,boarding,activity,deposit,other'],
-            'tax_rate_id' => ['nullable', 'exists:tax_rates,id'],
+            'tax_rate_id' => ['nullable', Rule::exists('tax_rates', 'id')->where('tenant_id', $tenant->id)],
             'is_refundable' => ['nullable', 'boolean'],
         ]);
 
@@ -180,14 +197,15 @@ class FeeStructureController extends Controller
 
     public function storeFeeStructure(Request $request): RedirectResponse
     {
+        $this->authorizeFeeManage();
         $tenant = app('currentTenant');
 
         $validated = $request->validate([
-            'academic_year_id' => ['required', 'exists:academic_years,id'],
-            'academic_quarter_id' => ['nullable', 'exists:academic_quarters,id'],
-            'school_class_id' => ['nullable', 'exists:school_classes,id'],
-            'fee_head_id' => ['required', 'exists:fee_heads,id'],
-            'fine_rule_id' => ['nullable', 'exists:fine_rules,id'],
+            'academic_year_id' => ['required', Rule::exists('academic_years', 'id')->where('tenant_id', $tenant->id)],
+            'academic_quarter_id' => ['nullable', Rule::exists('academic_quarters', 'id')->where('tenant_id', $tenant->id)],
+            'school_class_id' => ['nullable', Rule::exists('school_classes', 'id')->where('tenant_id', $tenant->id)],
+            'fee_head_id' => ['required', Rule::exists('fee_heads', 'id')->where('tenant_id', $tenant->id)],
+            'fine_rule_id' => ['nullable', Rule::exists('fine_rules', 'id')->where('tenant_id', $tenant->id)],
             'name' => ['nullable', 'string', 'max:255'],
             'billing_cycle' => ['nullable', 'in:one_time,monthly,quarterly,termly,annual'],
             'amount_decimal' => ['required', 'numeric', 'min:0'],
@@ -254,17 +272,18 @@ class FeeStructureController extends Controller
 
     public function updateFeeStructure(Request $request, FeeStructure $feeStructure): RedirectResponse
     {
+        $this->authorizeFeeManage();
         $tenant = app('currentTenant');
         if ($feeStructure->tenant_id !== $tenant->id) {
             abort(404);
         }
 
         $validated = $request->validate([
-            'academic_year_id' => ['required', 'exists:academic_years,id'],
-            'academic_quarter_id' => ['nullable', 'exists:academic_quarters,id'],
-            'school_class_id' => ['nullable', 'exists:school_classes,id'],
-            'fee_head_id' => ['required', 'exists:fee_heads,id'],
-            'fine_rule_id' => ['nullable', 'exists:fine_rules,id'],
+            'academic_year_id' => ['required', Rule::exists('academic_years', 'id')->where('tenant_id', $tenant->id)],
+            'academic_quarter_id' => ['nullable', Rule::exists('academic_quarters', 'id')->where('tenant_id', $tenant->id)],
+            'school_class_id' => ['nullable', Rule::exists('school_classes', 'id')->where('tenant_id', $tenant->id)],
+            'fee_head_id' => ['required', Rule::exists('fee_heads', 'id')->where('tenant_id', $tenant->id)],
+            'fine_rule_id' => ['nullable', Rule::exists('fine_rules', 'id')->where('tenant_id', $tenant->id)],
             'name' => ['nullable', 'string', 'max:255'],
             'billing_cycle' => ['nullable', 'in:one_time,monthly,quarterly,termly,annual'],
             'amount_decimal' => ['required', 'numeric', 'min:0'],
@@ -330,16 +349,17 @@ class FeeStructureController extends Controller
 
     public function storeQuarter(Request $request): RedirectResponse
     {
+        $this->authorizeFeeManage();
         $tenant = app('currentTenant');
 
         $validated = $request->validate([
-            'academic_year_id' => ['required', 'exists:academic_years,id'],
+            'academic_year_id' => ['required', Rule::exists('academic_years', 'id')->where('tenant_id', $tenant->id)],
             'name' => ['required', 'string', 'max:255'],
             'code' => ['nullable', 'string', 'max:50'],
             'start_date' => ['required', 'date'],
             'end_date' => ['required', 'date', 'after_or_equal:start_date'],
             'due_date' => ['nullable', 'date'],
-            'fine_rule_id' => ['nullable', 'exists:fine_rules,id'],
+            'fine_rule_id' => ['nullable', Rule::exists('fine_rules', 'id')->where('tenant_id', $tenant->id)],
             'is_active' => ['nullable', 'boolean'],
         ]);
 
@@ -360,19 +380,20 @@ class FeeStructureController extends Controller
 
     public function updateQuarter(Request $request, AcademicQuarter $quarter): RedirectResponse
     {
+        $this->authorizeFeeManage();
         $tenant = app('currentTenant');
         if ($quarter->tenant_id !== $tenant->id) {
             abort(404);
         }
 
         $validated = $request->validate([
-            'academic_year_id' => ['required', 'exists:academic_years,id'],
+            'academic_year_id' => ['required', Rule::exists('academic_years', 'id')->where('tenant_id', $tenant->id)],
             'name' => ['required', 'string', 'max:255'],
             'code' => ['nullable', 'string', 'max:50'],
             'start_date' => ['required', 'date'],
             'end_date' => ['required', 'date', 'after_or_equal:start_date'],
             'due_date' => ['nullable', 'date'],
-            'fine_rule_id' => ['nullable', 'exists:fine_rules,id'],
+            'fine_rule_id' => ['nullable', Rule::exists('fine_rules', 'id')->where('tenant_id', $tenant->id)],
             'is_active' => ['nullable', 'boolean'],
         ]);
 
@@ -392,6 +413,7 @@ class FeeStructureController extends Controller
 
     public function destroyQuarter(AcademicQuarter $quarter): RedirectResponse
     {
+        $this->authorizeFeeManage();
         $tenant = app('currentTenant');
         if ($quarter->tenant_id !== $tenant->id) {
             abort(404);
@@ -405,6 +427,7 @@ class FeeStructureController extends Controller
 
     public function generateDefaultQuarters(Request $request): RedirectResponse
     {
+        $this->authorizeFeeManage();
         $tenant = app('currentTenant');
         $academicYear = $request->filled('academic_year_id')
             ? AcademicYear::where('tenant_id', $tenant->id)->findOrFail($request->input('academic_year_id'))
@@ -532,12 +555,13 @@ class FeeStructureController extends Controller
 
     public function generateBulkInvoices(Request $request, UniversalFeeService $feeService): RedirectResponse
     {
+        $this->authorizeFeeManage();
         $tenant = app('currentTenant');
 
         $validated = $request->validate([
-            'fee_structure_id' => ['required', 'exists:fee_structures,id'],
+            'fee_structure_id' => ['required', Rule::exists('fee_structures', 'id')->where('tenant_id', $tenant->id)],
             'school_class_id' => ['required', 'string'],
-            'discount_policy_id' => ['nullable', 'exists:discount_policies,id'],
+            'discount_policy_id' => ['nullable', Rule::exists('discount_policies', 'id')->where('tenant_id', $tenant->id)],
             'force_reapply' => ['nullable', 'boolean'],
         ]);
 
@@ -593,12 +617,13 @@ class FeeStructureController extends Controller
      */
     public function applyQuarterFees(Request $request, UniversalFeeService $feeService): RedirectResponse
     {
+        $this->authorizeFeeManage();
         $tenant = app('currentTenant');
 
         $validated = $request->validate([
-            'academic_quarter_id' => ['required', 'exists:academic_quarters,id'],
+            'academic_quarter_id' => ['required', Rule::exists('academic_quarters', 'id')->where('tenant_id', $tenant->id)],
             'school_class_id' => ['required', 'string'],
-            'discount_policy_id' => ['nullable', 'exists:discount_policies,id'],
+            'discount_policy_id' => ['nullable', Rule::exists('discount_policies', 'id')->where('tenant_id', $tenant->id)],
             'force_reapply' => ['nullable', 'boolean'],
         ]);
 
@@ -642,6 +667,7 @@ class FeeStructureController extends Controller
      */
     public function classFees(Request $request): View
     {
+        $this->authorizeFeeView();
         $tenant = app('currentTenant');
 
         $classes = SchoolClass::with('sections')->where('tenant_id', $tenant->id)->orderBy('numeric_order')->get();
@@ -670,11 +696,11 @@ class FeeStructureController extends Controller
         }
 
         if ($request->filled('search')) {
-            $search = '%' . trim($request->input('search')) . '%';
+            $search = '%' . strtolower(trim($request->input('search'))) . '%';
             $ledgerQuery->whereHas('student', function ($q) use ($search) {
-                $q->where('first_name', 'like', $search)
-                  ->orWhere('last_name', 'like', $search)
-                  ->orWhere('admission_number', 'like', $search);
+                $q->whereRaw('LOWER(first_name) LIKE ?', [$search])
+                  ->orWhereRaw('LOWER(last_name) LIKE ?', [$search])
+                  ->orWhereRaw('LOWER(admission_number) LIKE ?', [$search]);
             });
         }
 
@@ -694,7 +720,13 @@ class FeeStructureController extends Controller
             'guardians',
             'advanceWallet',
             'feeLedgers' => function ($q) use ($request) {
-                $q->with(['feeHead', 'feeStructure.academicQuarter', 'adjustments']);
+                $q->with([
+                    'feeHead',
+                    'feeStructure.fineRule',
+                    'feeStructure.academicQuarter.fineRule',
+                    'childFines',
+                    'adjustments',
+                ]);
                 if ($request->filled('fee_structure_id')) {
                     $q->where('fee_structure_id', $request->input('fee_structure_id'));
                 }
@@ -731,11 +763,11 @@ class FeeStructureController extends Controller
         }
 
         if ($request->filled('search')) {
-            $search = '%' . trim($request->input('search')) . '%';
+            $search = '%' . strtolower(trim($request->input('search'))) . '%';
             $studentQuery->where(function ($q) use ($search) {
-                $q->where('first_name', 'like', $search)
-                  ->orWhere('last_name', 'like', $search)
-                  ->orWhere('admission_number', 'like', $search);
+                $q->whereRaw('LOWER(first_name) LIKE ?', [$search])
+                  ->orWhereRaw('LOWER(last_name) LIKE ?', [$search])
+                  ->orWhereRaw('LOWER(admission_number) LIKE ?', [$search]);
             });
         }
 

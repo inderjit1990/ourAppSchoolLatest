@@ -33,7 +33,7 @@ class TenantAuthController extends Controller
 
         $tenant = app('currentTenant');
 
-        $user = User::where('email', strtolower($credentials['email']))
+        $user = User::where('email', strtolower(trim($credentials['email'])))
             ->where('tenant_id', $tenant->id)
             ->first();
 

@@ -13,6 +13,10 @@ class CheckTenantSubscriptionMiddleware
         $tenant = app()->bound('currentTenant') ? app('currentTenant') : null;
 
         if ($tenant) {
+            if (auth()->check() && auth()->user()->tenant_id && auth()->user()->tenant_id !== $tenant->id && !auth()->user()->isSuperAdmin()) {
+                abort(403, 'Unauthorized. You do not belong to this school.');
+            }
+
             $isExpired = false;
 
             if ($tenant->isTrial() && $tenant->trial_ends_at && $tenant->trial_ends_at->isPast()) {

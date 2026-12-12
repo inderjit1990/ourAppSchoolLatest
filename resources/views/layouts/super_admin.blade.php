@@ -29,20 +29,45 @@
                 <a href="{{ route('super-admin.dashboard') }}"
                    class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('super-admin.dashboard') ? 'bg-blue-600 text-white font-bold' : 'hover:bg-gray-800 hover:text-white' }} transition">
                     <span>📊</span>
-                    <span>Platform Overview</span>
+                    <span>Platform Dashboard</span>
                 </a>
 
-                <a href="{{ route('super-admin.tenants.index') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('super-admin.tenants.*') ? 'bg-blue-600 text-white font-bold' : 'hover:bg-gray-800 hover:text-white' }} transition">
-                    <span>🏫</span>
-                    <span>School Directory</span>
-                </a>
+                @php $schoolsOpen = request()->routeIs('super-admin.tenants.*', 'super-admin.plans.*'); @endphp
+                <div x-data="{ open: {{ $schoolsOpen ? 'true' : 'false' }} }" class="space-y-1">
+                    <button type="button" @click="open = !open"
+                            class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl {{ $schoolsOpen ? 'bg-blue-600/20 text-white font-bold' : 'hover:bg-gray-800 hover:text-white' }} transition">
+                        <span class="flex items-center gap-3"><span>🏫</span><span>Schools &amp; Tenants</span></span>
+                        <svg class="w-4 h-4 transition-transform" :class="{ 'rotate-180': open }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                        </svg>
+                    </button>
+                    <div x-show="open" x-transition x-cloak class="border-l-2 border-gray-700 ml-4 pl-3 space-y-1">
+                        <a href="{{ route('super-admin.tenants.index') }}"
+                           class="block px-2.5 py-1.5 rounded-lg text-xs {{ request()->routeIs('super-admin.tenants.*') ? 'bg-blue-600 text-white font-bold' : 'text-gray-300 hover:bg-gray-800' }}">
+                            All Registered Schools
+                        </a>
+                        <a href="{{ route('super-admin.plans.index') }}"
+                           class="block px-2.5 py-1.5 rounded-lg text-xs {{ request()->routeIs('super-admin.plans.*') ? 'bg-blue-600 text-white font-bold' : 'text-gray-300 hover:bg-gray-800' }}">
+                            Subscription Plans
+                        </a>
+                    </div>
+                </div>
 
-                <a href="{{ route('super-admin.plans.index') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('super-admin.plans.*') ? 'bg-blue-600 text-white font-bold' : 'hover:bg-gray-800 hover:text-white' }} transition">
-                    <span>💳</span>
-                    <span>Subscription Plans</span>
-                </a>
+                <div x-data="{ open: false }" class="space-y-1">
+                    <button type="button" @click="open = !open"
+                            class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl hover:bg-gray-800 hover:text-white transition">
+                        <span class="flex items-center gap-3"><span>🛡️</span><span>System &amp; Security</span></span>
+                        <svg class="w-4 h-4 transition-transform" :class="{ 'rotate-180': open }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                        </svg>
+                    </button>
+                    <div x-show="open" x-transition x-cloak class="border-l-2 border-gray-700 ml-4 pl-3 space-y-1">
+                        <a href="{{ route('super-admin.dashboard') }}"
+                           class="block px-2.5 py-1.5 rounded-lg text-xs text-gray-300 hover:bg-gray-800">
+                            Platform Audit Logs
+                        </a>
+                    </div>
+                </div>
             </nav>
         </div>
 

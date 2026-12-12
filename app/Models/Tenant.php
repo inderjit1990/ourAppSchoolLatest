@@ -7,10 +7,11 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Tenant extends Model
 {
-    use HasFactory, HasUuids;
+    use HasFactory, HasUuids, SoftDeletes;
 
     protected $fillable = [
         'plan_id',
@@ -32,6 +33,16 @@ class Tenant extends Model
         'subscription_ends_at' => 'datetime',
         'settings' => 'array',
     ];
+
+    public function setSubdomainAttribute(?string $value): void
+    {
+        $this->attributes['subdomain'] = $value !== null ? strtolower(trim($value)) : null;
+    }
+
+    public function setCustomDomainAttribute(?string $value): void
+    {
+        $this->attributes['custom_domain'] = $value !== null ? strtolower(trim($value)) : null;
+    }
 
     public function plan(): BelongsTo
     {

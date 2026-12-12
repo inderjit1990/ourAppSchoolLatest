@@ -10,8 +10,16 @@ use Illuminate\View\View;
 
 class AcademicYearController extends Controller
 {
+    protected function authorizeAcademics(): void
+    {
+        if (!auth()->user()?->hasPermission('academics.manage')) {
+            abort(403, 'Missing permission: academics.manage');
+        }
+    }
+
     public function index(): View
     {
+        $this->authorizeAcademics();
         $tenant = app('currentTenant');
         $academicYears = AcademicYear::latest('start_date')->get();
 
@@ -20,6 +28,7 @@ class AcademicYearController extends Controller
 
     public function store(Request $request): RedirectResponse
     {
+        $this->authorizeAcademics();
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:50'],
             'start_date' => ['required', 'date'],
@@ -39,6 +48,7 @@ class AcademicYearController extends Controller
 
     public function update(Request $request, AcademicYear $academicYear): RedirectResponse
     {
+        $this->authorizeAcademics();
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:50'],
             'start_date' => ['required', 'date'],
@@ -58,6 +68,7 @@ class AcademicYearController extends Controller
 
     public function setCurrent(AcademicYear $academicYear): RedirectResponse
     {
+        $this->authorizeAcademics();
         $academicYear->update(['is_current' => true]);
 
         return back()->with('status', "Academic year {$academicYear->name} is now set as the current active session.");

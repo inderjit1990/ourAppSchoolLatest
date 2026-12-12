@@ -24,6 +24,10 @@ class StudentController extends Controller
 {
     public function index(Request $request): View
     {
+        if (!auth()->user()?->hasPermission('students.view')) {
+            abort(403, 'Missing permission: students.view');
+        }
+
         $tenant = app('currentTenant');
 
         $query = Student::with([
@@ -65,6 +69,10 @@ class StudentController extends Controller
 
     public function create(): View
     {
+        if (!auth()->user()?->hasPermission('students.create')) {
+            abort(403, 'Missing permission: students.create');
+        }
+
         $tenant = app('currentTenant');
         $classes = SchoolClass::with('sections')->orderBy('numeric_order')->get();
         $currentYear = $tenant->currentAcademicYear()->first() ?? AcademicYear::latest()->first();
@@ -84,6 +92,10 @@ class StudentController extends Controller
 
     public function store(Request $request): RedirectResponse
     {
+        if (!auth()->user()?->hasPermission('students.create')) {
+            abort(403, 'Missing permission: students.create');
+        }
+
         $tenant = app('currentTenant');
 
         // 1. Plan Limit Enforcement
@@ -280,6 +292,19 @@ class StudentController extends Controller
     public function show(Student $student): View
     {
         $tenant = app('currentTenant');
+        $user = auth()->user();
+
+        if (!$tenant || $student->tenant_id !== $tenant->id) {
+            abort(404);
+        }
+
+        if ($user->isParent()) {
+            if (!$user->children()->contains('id', $student->id)) {
+                abort(403, 'You are not authorized to view this student profile.');
+            }
+        } elseif (!$user->hasPermission('students.view')) {
+            abort(403, 'Missing permission: students.view');
+        }
 
         $student->load([
             'guardians',

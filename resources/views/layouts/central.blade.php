@@ -23,6 +23,7 @@
 
             <nav class="hidden md:flex items-center gap-8 text-sm font-medium text-gray-600">
                 <a href="{{ route('central.landing') }}#features" class="hover:text-blue-600 transition">Features</a>
+                <a href="{{ route('public.workflows') }}" class="hover:text-blue-600 transition {{ request()->routeIs('public.workflows*') ? 'text-blue-600 font-semibold' : '' }}">How It Works</a>
                 <a href="{{ route('central.landing') }}#pricing" class="hover:text-blue-600 transition">Pricing</a>
                 <a href="{{ route('central.landing') }}#faq" class="hover:text-blue-600 transition">FAQ</a>
             </nav>

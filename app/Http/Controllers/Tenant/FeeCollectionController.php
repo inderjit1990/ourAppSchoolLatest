@@ -16,6 +16,7 @@ use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 class FeeCollectionController extends Controller
@@ -38,7 +39,14 @@ class FeeCollectionController extends Controller
             'advanceWallet',
         ]);
 
-        $ledgers = StudentFeeLedger::with(['feeHead', 'feeStructure', 'adjustments.creator', 'allocations.payment'])
+        $ledgers = StudentFeeLedger::with([
+            'feeHead',
+            'feeStructure.fineRule',
+            'feeStructure.academicQuarter.fineRule',
+            'childFines',
+            'adjustments.creator',
+            'allocations.payment',
+        ])
             ->where('tenant_id', $tenant->id)
             ->where('student_id', $student->id)
             ->latest('due_date')
@@ -121,9 +129,9 @@ class FeeCollectionController extends Controller
         }
 
         $validated = $request->validate([
-            'amount_decimal' => ['required', 'numeric', 'min:0.01'],
+            'amount_decimal' => ['required', 'numeric', 'min:0.01', 'max:999999999'],
             'payment_mode' => ['required', 'in:cash,card,bank_transfer,upi,cheque,online_gateway,advance_wallet'],
-            'guardian_id' => ['nullable', 'exists:guardians,id'],
+            'guardian_id' => ['nullable', Rule::exists('guardians', 'id')->where('tenant_id', $tenant->id)],
             'cheque_number' => ['nullable', 'string', 'max:50'],
             'gateway_transaction_id' => ['nullable', 'string', 'max:100'],
             'notes' => ['nullable', 'string', 'max:500'],
@@ -273,8 +281,8 @@ class FeeCollectionController extends Controller
         }
 
         $validated = $request->validate([
-            'fee_structure_id' => ['required', 'exists:fee_structures,id'],
-            'discount_policy_id' => ['nullable', 'exists:discount_policies,id'],
+            'fee_structure_id' => ['required', Rule::exists('fee_structures', 'id')->where('tenant_id', $tenant->id)],
+            'discount_policy_id' => ['nullable', Rule::exists('discount_policies', 'id')->where('tenant_id', $tenant->id)],
             'due_date' => ['nullable', 'date'],
         ]);
 
@@ -314,9 +322,9 @@ class FeeCollectionController extends Controller
         }
 
         $validated = $request->validate([
-            'student_id' => ['required', 'exists:students,id'],
-            'fee_structure_id' => ['required', 'exists:fee_structures,id'],
-            'discount_policy_id' => ['nullable', 'exists:discount_policies,id'],
+            'student_id' => ['required', Rule::exists('students', 'id')->where('tenant_id', $tenant->id)],
+            'fee_structure_id' => ['required', Rule::exists('fee_structures', 'id')->where('tenant_id', $tenant->id)],
+            'discount_policy_id' => ['nullable', Rule::exists('discount_policies', 'id')->where('tenant_id', $tenant->id)],
             'due_date' => ['nullable', 'date'],
         ]);
 
@@ -367,7 +375,7 @@ class FeeCollectionController extends Controller
 
         $validated = $request->validate([
             'adjustment_type' => ['required', 'in:discount,credit_note,debit_note,fine_added,fine_waived,proration_refund'],
-            'amount_decimal' => ['required', 'numeric', 'min:0.01'],
+            'amount_decimal' => ['required', 'numeric', 'min:0.01', 'max:999999999'],
             'reason' => ['required', 'string', 'min:3', 'max:500'],
         ]);
 
@@ -434,7 +442,7 @@ class FeeCollectionController extends Controller
         }
 
         $validated = $request->validate([
-            'base_amount_decimal' => ['required', 'numeric', 'min:0'],
+            'base_amount_decimal' => ['required', 'numeric', 'min:0', 'max:999999999'],
             'reason' => ['nullable', 'string', 'max:500'],
         ]);
 

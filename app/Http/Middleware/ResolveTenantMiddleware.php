@@ -24,16 +24,17 @@ class ResolveTenantMiddleware
         $tenant = null;
 
         // Subdomain of central domain (e.g. dps.schoolsaas.test or dps.localhost)
-        if (str_ends_with($host, '.' . $centralDomain)) {
-            $subdomain = substr($host, 0, -strlen('.' . $centralDomain));
-            $tenantId = Cache::remember("tenant:host:{$host}", 600, function () use ($subdomain) {
+        $normalizedHost = strtolower(trim($host));
+        if (str_ends_with($normalizedHost, '.' . $centralDomain)) {
+            $subdomain = strtolower(trim(substr($normalizedHost, 0, -strlen('.' . $centralDomain))));
+            $tenantId = Cache::remember("tenant:host:{$normalizedHost}", 600, function () use ($subdomain) {
                 return Tenant::where('subdomain', $subdomain)->value('id');
             });
             $tenant = $tenantId ? Tenant::with('plan')->find($tenantId) : null;
         } else {
             // Custom domain lookup (must be verified)
-            $tenantId = Cache::remember("tenant:host:{$host}", 600, function () use ($host) {
-                return Tenant::where('custom_domain', $host)
+            $tenantId = Cache::remember("tenant:host:{$normalizedHost}", 600, function () use ($normalizedHost) {
+                return Tenant::where('custom_domain', $normalizedHost)
                     ->where('custom_domain_verified', true)
                     ->value('id');
             });

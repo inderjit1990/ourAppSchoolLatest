@@ -155,6 +155,35 @@
         </button>
     </div>
 
+    <!-- Top Up SMS / WhatsApp Credits -->
+    @php $smsWallet = \App\Models\TenantSmsWallet::withoutGlobalScopes()->where('tenant_id', $tenant->id)->first(); @endphp
+    <div class="bg-white rounded-2xl border border-gray-200 p-6 shadow-sm space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+                <h3 class="text-base font-bold text-gray-900">💬 Top Up SMS / WhatsApp Credits</h3>
+                <p class="text-xs text-gray-500">Current Balance — SMS: <strong class="font-mono text-gray-900">{{ $smsWallet?->sms_balance ?? 0 }}</strong> | WhatsApp: <strong class="font-mono text-gray-900">{{ $smsWallet?->whatsapp_balance ?? 0 }}</strong></p>
+            </div>
+        </div>
+        <form action="{{ route('super-admin.tenants.sms-topup', $tenant) }}" method="POST" class="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+            @csrf
+            <div>
+                <label class="block text-xs font-semibold text-gray-700 mb-1">Add SMS Credits</label>
+                <input type="number" name="sms_credits" value="1000" min="0" required class="w-full rounded-xl border border-gray-300 px-3 py-2 text-xs font-mono">
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-gray-700 mb-1">Add WhatsApp Credits</label>
+                <input type="number" name="whatsapp_credits" value="0" min="0" required class="w-full rounded-xl border border-gray-300 px-3 py-2 text-xs font-mono">
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-gray-700 mb-1">Reason / Invoice Ref</label>
+                <input type="text" name="reason" placeholder="Top-up pack" class="w-full rounded-xl border border-gray-300 px-3 py-2 text-xs">
+            </div>
+            <button type="submit" class="px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow">
+                + Top Up Credits
+            </button>
+        </form>
+    </div>
+
     <!-- Suspend Modal -->
     <div x-show="showSuspendModal" x-cloak class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
         <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl" @click.away="showSuspendModal = false">

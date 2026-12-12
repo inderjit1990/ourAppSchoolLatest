@@ -10,13 +10,15 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Student extends Model
 {
-    use HasFactory, HasUuids, BelongsToTenant;
+    use HasFactory, HasUuids, BelongsToTenant, SoftDeletes;
 
     protected $fillable = [
         'tenant_id',
+        'user_id',
         'admission_number',
         'first_name',
         'last_name',
@@ -92,6 +94,16 @@ class Student extends Model
     public function payerSplits(): HasMany
     {
         return $this->hasMany(StudentPayerSplit::class);
+    }
+
+    public function user(): \Illuminate\Database\Eloquent\Relations\BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+
+    public function catchupPacks(): HasMany
+    {
+        return $this->hasMany(AbsenteeCatchupPack::class)->latest('catchup_date');
     }
 
     public function advanceBalance(): int

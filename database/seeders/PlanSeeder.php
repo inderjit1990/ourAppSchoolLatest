@@ -24,6 +24,7 @@ class PlanSeeder extends Seeder
                     'notices' => true,
                     'sms_alerts' => false,
                     'custom_domain' => true,
+                    'digital_classroom' => false,
                 ],
                 'is_active' => true,
             ],
@@ -41,6 +42,7 @@ class PlanSeeder extends Seeder
                     'notices' => true,
                     'sms_alerts' => true,
                     'custom_domain' => true,
+                    'digital_classroom' => true,
                 ],
                 'is_active' => true,
             ],
@@ -58,13 +60,15 @@ class PlanSeeder extends Seeder
                     'notices' => true,
                     'sms_alerts' => true,
                     'custom_domain' => true,
+                    'digital_classroom' => true,
+                    'ai_tutor' => true,
                 ],
                 'is_active' => true,
             ],
         ];
 
         foreach ($plans as $plan) {
-            Plan::firstOrCreate(['slug' => $plan['slug']], $plan);
+            Plan::updateOrCreate(['slug' => $plan['slug']], $plan);
         }
     }
 }

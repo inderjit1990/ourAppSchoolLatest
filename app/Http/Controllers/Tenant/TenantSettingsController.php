@@ -15,6 +15,10 @@ class TenantSettingsController extends Controller
 {
     public function edit(): View
     {
+        if (!auth()->user()?->hasPermission('settings.manage')) {
+            abort(403, 'Missing permission: settings.manage');
+        }
+
         $tenant = app('currentTenant');
         $countries = CountryHelper::all();
         $currencies = CountryHelper::currencies();
@@ -55,6 +59,10 @@ class TenantSettingsController extends Controller
 
     public function update(Request $request): RedirectResponse
     {
+        if (!auth()->user()?->hasPermission('settings.manage')) {
+            abort(403, 'Missing permission: settings.manage');
+        }
+
         $tenant = app('currentTenant');
 
         $validated = $request->validate([

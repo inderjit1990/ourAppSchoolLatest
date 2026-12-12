@@ -195,6 +195,29 @@ class SuperAdminTenantController extends Controller
         return back()->with('status', 'School subscription and controls updated successfully.');
     }
 
+    public function topUpSmsCredits(Request $request, Tenant $tenant): RedirectResponse
+    {
+        $validated = $request->validate([
+            'sms_credits' => ['required', 'integer', 'min:0', 'max:1000000'],
+            'whatsapp_credits' => ['required', 'integer', 'min:0', 'max:1000000'],
+            'reason' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        if ((int) $validated['sms_credits'] === 0 && (int) $validated['whatsapp_credits'] === 0) {
+            return back()->withErrors(['sms_credits' => 'Please enter at least 1 SMS or WhatsApp credit to add.']);
+        }
+
+        $wallet = app(\App\Services\Sms\MessagingService::class)->topUpCredits(
+            tenant: $tenant,
+            smsCredits: (int) $validated['sms_credits'],
+            whatsappCredits: (int) $validated['whatsapp_credits'],
+            actor: auth()->user(),
+            reason: $validated['reason'] ?: 'Super-Admin Credit Top-Up'
+        );
+
+        return back()->with('status', "Wallet topped up! New balances — SMS: {$wallet->sms_balance}, WhatsApp: {$wallet->whatsapp_balance}.");
+    }
+
     public function impersonate(Tenant $tenant): RedirectResponse
     {
         $admin = User::where('tenant_id', $tenant->id)->where('role', 'school_admin')->first();

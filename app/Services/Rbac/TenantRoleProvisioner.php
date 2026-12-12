@@ -57,6 +57,11 @@ class TenantRoleProvisioner
                     'students.view',
                     'attendance.mark',
                     'attendance.view_reports',
+                    'classroom.manage_notes',
+                    'classroom.view_notes',
+                    'tests.manage',
+                    'tests.grade',
+                    'exams.enter_marks',
                     'notices.manage',
                 ],
             ],
@@ -69,7 +74,7 @@ class TenantRoleProvisioner
                     'students.view',
                     'fees.view',
                     'attendance.view_reports',
-                    'notices.manage',
+                    'classroom.view_notes',
                 ],
             ],
             'student' => [
@@ -79,7 +84,8 @@ class TenantRoleProvisioner
                 'data_scope' => 'self',
                 'permissions' => [
                     'attendance.view_reports',
-                    'notices.manage',
+                    'classroom.view_notes',
+                    'tests.take',
                 ],
             ],
         ];

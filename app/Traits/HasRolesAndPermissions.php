@@ -134,6 +134,27 @@ trait HasRolesAndPermissions
     }
 
     /**
+     * Determine if user's effective data_scope is restricted to assigned sections only.
+     */
+    public function isRestrictedToAssignedSections(): bool
+    {
+        if ($this->isSuperAdmin() || $this->role === 'school_admin') {
+            return false;
+        }
+
+        $roles = $this->roles;
+        if ($roles->isEmpty()) {
+            return $this->role === 'teacher';
+        }
+
+        if ($roles->contains('data_scope', 'all_school')) {
+            return false;
+        }
+
+        return $roles->contains('data_scope', 'assigned_sections');
+    }
+
+    /**
      * Get effective permissions array: [ 'permission.name' => ['name' => ..., 'required_plan_feature' => ...] ]
      * Cached in Redis / default cache store for 30 minutes.
      */

@@ -268,9 +268,9 @@ class UniversalFeeService
                         $q->orWhereHas('feeStructure', function ($sq) {
                             $sq->where('is_admission_fee', true)
                                ->where(function ($ssq) {
-                                   $ssq->where('name', 'like', '%admission%')
+                                   $ssq->whereRaw('LOWER(name) LIKE ?', ['%admission%'])
                                        ->orWhereHas('feeHead', function ($fHeadQ) {
-                                           $fHeadQ->where('name', 'like', '%admission%')
+                                           $fHeadQ->whereRaw('LOWER(name) LIKE ?', ['%admission%'])
                                                   ->orWhere('category', 'admission');
                                        });
                                });

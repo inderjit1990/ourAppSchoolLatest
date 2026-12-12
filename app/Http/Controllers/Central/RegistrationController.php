@@ -46,6 +46,7 @@ class RegistrationController extends Controller
             return response()->json(['available' => false, 'message' => 'This subdomain is reserved.'], 422);
         }
 
+        $subdomain = strtolower(trim((string) $subdomain));
         $exists = Tenant::where('subdomain', $subdomain)->exists();
 
         if ($exists) {
@@ -237,7 +238,7 @@ class RegistrationController extends Controller
 
     public function resendVerification(Request $request): RedirectResponse
     {
-        $email = $request->input('email');
+        $email = strtolower(trim((string) $request->input('email')));
         $user = User::where('email', $email)->first();
 
         if ($user && !$user->hasVerifiedEmail()) {

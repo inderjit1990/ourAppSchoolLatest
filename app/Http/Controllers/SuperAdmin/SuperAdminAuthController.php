@@ -28,7 +28,7 @@ class SuperAdminAuthController extends Controller
             'password' => ['required', 'string'],
         ]);
 
-        $user = User::where('email', strtolower($credentials['email']))
+        $user = User::where('email', strtolower(trim($credentials['email'])))
             ->whereNull('tenant_id')
             ->where('role', 'super_admin')
             ->first();

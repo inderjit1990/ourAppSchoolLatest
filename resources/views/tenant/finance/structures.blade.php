@@ -543,7 +543,7 @@
                                     class="px-2.5 py-1 text-xs font-bold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg border border-gray-200 transition inline-flex items-center gap-1">
                                 ✏️ Edit Dates &amp; Fine
                             </button>
-                            <form action="{{ route('tenant.finance.quarters.destroy', $q->id) }}" method="POST" class="inline-block" onsubmit="return confirm('Remove quarter {{ $q->name }}?');">
+                            <form action="{{ route('tenant.finance.quarters.destroy', $q->id) }}" method="POST" class="inline-block" onsubmit="return confirm('⚠️ Important: Deleting quarter \'{{ addslashes($q->name) }}\' may affect linked fee schedules and due dates. Are you sure you want to continue?');">
                                 @csrf
                                 @method('DELETE')
                                 <button type="submit" class="px-2 py-1 text-xs font-bold text-red-600 hover:text-red-800 hover:bg-red-50 rounded-lg transition" title="Delete Quarter">

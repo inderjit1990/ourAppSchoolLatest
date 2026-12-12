@@ -21,6 +21,8 @@
     </div>
 
     <!-- Quick Onboarding Checklist -->
+    @include('tenant.partials.today_schedule')
+
     <div class="bg-white rounded-2xl p-6 sm:p-8 border border-gray-200 shadow-sm">
         <h2 class="text-lg font-bold text-gray-900 mb-1">Quick Onboarding Checklist</h2>
         <p class="text-xs text-gray-500 mb-6">Complete these four steps to get your school fully operational.</p>

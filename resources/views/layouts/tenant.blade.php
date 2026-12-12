@@ -13,12 +13,34 @@
         .bg-tenant-primary { background-color: var(--tenant-primary); }
         .text-tenant-primary { color: var(--tenant-primary); }
         .border-tenant-primary { border-color: var(--tenant-primary); }
+        [x-cloak] { display: none !important; }
     </style>
 </head>
-<body class="bg-gray-100 font-sans antialiased text-gray-900 flex min-h-screen">
+<body class="bg-gray-100 font-sans antialiased text-gray-900 flex min-h-screen" x-data="{ sidebarOpen: false }">
 
-    <!-- Sidebar -->
-    <aside class="w-64 bg-white border-r border-gray-200 flex flex-col justify-between hidden md:flex">
+    <!-- Mobile Slide-Over Drawer Backdrop -->
+    <div x-show="sidebarOpen" x-cloak @click="sidebarOpen = false" class="fixed inset-0 z-40 bg-black/40 lg:hidden"></div>
+
+    <!-- Mobile Slide-Over Sidebar -->
+    <aside x-show="sidebarOpen" x-cloak
+           x-transition:enter="transition ease-out duration-200"
+           x-transition:enter-start="-translate-x-full"
+           x-transition:enter-end="translate-x-0"
+           x-transition:leave="transition ease-in duration-150"
+           x-transition:leave-start="translate-x-0"
+           x-transition:leave-end="-translate-x-full"
+           class="fixed inset-y-0 left-0 z-50 w-72 bg-white border-r border-gray-200 flex flex-col justify-between lg:hidden overflow-y-auto">
+        <div>
+            <div class="p-4 border-b border-gray-100 flex items-center justify-between">
+                <span class="font-bold text-sm text-gray-900 truncate">{{ $currentTenant->school_name }}</span>
+                <button type="button" @click="sidebarOpen = false" class="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100">&times;</button>
+            </div>
+            @include('layouts.partials.tenant-sidebar')
+        </div>
+    </aside>
+
+    <!-- Desktop Sidebar -->
+    <aside class="w-72 bg-white border-r border-gray-200 hidden lg:flex flex-col justify-between shrink-0">
         <div>
             <!-- School Brand Header -->
             <div class="p-6 border-b border-gray-100 flex items-center gap-3">
@@ -37,144 +59,7 @@
             </div>
 
             <!-- Navigation Links -->
-            @if(auth()->user()->isParent())
-                @php
-                    $myChildren = auth()->user()->children();
-                    $activeChildId = session('active_child_id', $myChildren->first()?->id);
-                @endphp
-                <div class="p-4 space-y-4">
-                    @if($myChildren->count() > 1)
-                        <div class="p-3 bg-blue-50 border border-blue-200 rounded-xl">
-                            <span class="text-[10px] font-bold text-blue-900 uppercase block mb-1">👨‍👧‍👦 Active Child</span>
-                            <div class="space-y-1">
-                                @foreach($myChildren as $ch)
-                                    <a href="{{ route('tenant.dashboard', ['child_id' => $ch->id]) }}"
-                                       class="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-bold transition {{ $ch->id == $activeChildId ? 'bg-tenant-primary text-white shadow-sm' : 'text-blue-900 hover:bg-blue-100' }}">
-                                        <span class="truncate">{{ $ch->full_name }}</span>
-                                        <span class="text-[10px] opacity-80 font-normal">({{ $ch->currentEnrollment?->schoolClass?->name ?? 'Student' }})</span>
-                                    </a>
-                                @endforeach
-                            </div>
-                        </div>
-                    @elseif($myChildren->isNotEmpty())
-                        <div class="p-3 bg-gray-50 border border-gray-200 rounded-xl">
-                            <span class="text-[10px] text-gray-400 uppercase font-bold block">Student</span>
-                            <span class="text-xs font-bold text-gray-800 block">{{ $myChildren->first()->full_name }}</span>
-                            <span class="text-[11px] text-gray-500 block">{{ $myChildren->first()->currentEnrollment?->schoolClass?->name }} (Sec {{ $myChildren->first()->currentEnrollment?->section?->name }})</span>
-                        </div>
-                    @endif
-
-                    <nav class="space-y-1 text-sm font-medium">
-                        <a href="{{ route('tenant.dashboard') }}"
-                           class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.dashboard') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
-                            <span>🏠</span>
-                            <span>Child Overview</span>
-                        </a>
-                        <a href="{{ route('tenant.dashboard') }}#fees-section"
-                           class="flex items-center gap-3 px-3 py-2.5 rounded-xl text-gray-600 hover:bg-gray-50">
-                            <span>💳</span>
-                            <span>Fees &amp; Invoices</span>
-                        </a>
-                        <a href="{{ route('tenant.dashboard') }}#receipts-section"
-                           class="flex items-center gap-3 px-3 py-2.5 rounded-xl text-gray-600 hover:bg-gray-50">
-                            <span>🧾</span>
-                            <span>Payment Receipts</span>
-                        </a>
-                    </nav>
-                </div>
-            @else
-            <nav class="p-4 space-y-1 text-sm font-medium">
-                <a href="{{ route('tenant.dashboard') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.dashboard') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
-                    <span>📊</span>
-                    <span>Dashboard</span>
-                </a>
-
-                <a href="{{ route('tenant.students.index') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.students.*') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
-                    <span>👨‍🎓</span>
-                    <span>Students</span>
-                </a>
-
-                <a href="{{ route('tenant.academic-years.index') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.academic-years.*') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
-                    <span>📅</span>
-                    <span>Academic Sessions</span>
-                </a>
-
-                <a href="{{ route('tenant.classes.index') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.classes.*') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
-                    <span>🏫</span>
-                    <span>Classes & Sections</span>
-                </a>
-
-                @if(auth()->user()->isSchoolAdmin())
-                <a href="{{ route('tenant.staff.index') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.staff.*') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
-                    <span>👥</span>
-                    <span>Faculty & Staff</span>
-                </a>
-                @endif
-
-                @if($currentTenant->plan?->hasFeature('attendance'))
-                <a href="{{ route('tenant.attendance') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.attendance') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
-                    <span>📋</span>
-                    <span>Daily Attendance</span>
-                </a>
-                @endif
-
-                @if($currentTenant->plan?->hasFeature('fees'))
-                <a href="{{ route('tenant.fees') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.fees') || request()->routeIs('tenant.finance.structures') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
-                    <span>💳</span>
-                    <span>Fee Structures</span>
-                </a>
-                <a href="{{ route('tenant.finance.class-fees') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.finance.class-fees') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
-                    <span>📑</span>
-                    <span>Class Student Fees</span>
-                </a>
-                <a href="{{ route('tenant.finance.settings') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.finance.settings') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
-                    <span>⚙️</span>
-                    <span>Finance & Taxes</span>
-                </a>
-                @endif
-
-                @if($currentTenant->plan?->hasFeature('bulk_import'))
-                <a href="{{ route('tenant.bulk-import') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.bulk-import') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
-                    <span>📥</span>
-                    <span>Bulk Excel Import</span>
-                </a>
-                @endif
-
-                @if($currentTenant->plan?->hasFeature('sms_alerts'))
-                <a href="{{ route('tenant.sms-alerts') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.sms-alerts') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
-                    <span>📱</span>
-                    <span>SMS Alerts</span>
-                </a>
-                @endif
-
-                @if(auth()->user()->isSchoolAdmin())
-                <a href="{{ route('tenant.settings.edit') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.settings.edit') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
-                    <span>⚙️</span>
-                    <span>School Settings</span>
-                </a>
-                @endif
-
-                @if(auth()->user()->isSchoolAdmin() || auth()->user()->hasPermission('roles.manage'))
-                <a href="{{ route('tenant.roles.index') }}"
-                   class="flex items-center gap-3 px-3 py-2.5 rounded-xl {{ request()->routeIs('tenant.roles.*') ? 'bg-gray-100 text-tenant-primary font-bold' : 'text-gray-600 hover:bg-gray-50' }}">
-                    <span>🛡️</span>
-                    <span>Roles & Permissions</span>
-                </a>
-                @endif
-            </nav>
-            @endif
+            @include('layouts.partials.tenant-sidebar')
         </div>
 
         <!-- User Profile & Logout -->
@@ -196,6 +81,17 @@
 
     <!-- Main Section -->
     <div class="flex-1 flex flex-col min-w-0 overflow-y-auto">
+        <!-- Mobile Top Bar -->
+        <header class="lg:hidden bg-white border-b border-gray-200 px-4 py-3 flex items-center justify-between">
+            <button type="button" @click="sidebarOpen = true" class="p-2 rounded-lg text-gray-600 hover:bg-gray-100" aria-label="Open menu">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
+                </svg>
+            </button>
+            <span class="text-sm font-bold text-gray-900 truncate">{{ $currentTenant->school_name }}</span>
+            <span class="w-8"></span>
+        </header>
+
         <!-- Top Banner: Trial or Impersonation -->
         @if(session('status'))
             <div class="bg-blue-600 text-white text-xs font-bold px-4 py-2.5 text-center flex items-center justify-center gap-2">
